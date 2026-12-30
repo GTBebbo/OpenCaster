@@ -55,18 +55,18 @@ fi
 # 4. Install udev rules for non-root USB device access
 echo "[4/4] Checking USB udev permissions rules..."
 UDEV_RULE_DST="/etc/udev/rules.d/70-rodecaster.rules"
-if [[ ! -f "$UDEV_RULE_DST" ]]; then
-    echo "  Installing udev rules requires administrator privileges (sudo)."
+if [[ ! -f "$UDEV_RULE_DST" ]] || ! cmp -s "$SCRIPT_DIR/udev/70-rodecaster.rules" "$UDEV_RULE_DST"; then
+    echo "  Installing/updating udev rules requires administrator privileges (sudo)."
     if command -v sudo &>/dev/null; then
         sudo cp "$SCRIPT_DIR/udev/70-rodecaster.rules" "$UDEV_RULE_DST"
         sudo udevadm control --reload-rules
         sudo udevadm trigger
-        echo "  udev rules installed successfully."
+        echo "  udev rules installed/updated successfully at $UDEV_RULE_DST."
     else
         echo "  Note: Run 'sudo cp udev/70-rodecaster.rules /etc/udev/rules.d/' to enable non-root USB access."
     fi
 else
-    echo "  udev rules already present at $UDEV_RULE_DST."
+    echo "  udev rules already up to date at $UDEV_RULE_DST."
 fi
 
 echo ""

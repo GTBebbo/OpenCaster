@@ -1,9 +1,10 @@
 """
 RØDECaster Linux Companion - Unified Studio Main Window.
-Unified hardware-matched console interface:
-- Left: Physical & Virtual Channel Faders (colored by input source)
-- Top Right: Headphone & Monitor rotary pots (2 on Duo, 4 on Pro II)
-- Bottom Right: Square SMART Pad Matrix with single-click trigger & Edit Mode toggle
+Hardware-matched console interface:
+- Standard Desktop Menu Bar (File, Tools, Help)
+- Top Bar: Brand, Status Pill, Headphone Rotary Pots, and Vector Master Mute
+- Workspace Left: Physical & Virtual Channel Faders (colored by input source with Ear & Mute icons)
+- Workspace Right: Large SMART Pad Matrix (160x160) with 2-tier pagination and per-pad edit icons
 - Bottom: Contextual Editor Panel for the selected Fader or Pad
 MIT License - PySide6 LGPLv3 core only.
 """
@@ -14,11 +15,10 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QFont, QIcon
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -43,15 +42,16 @@ from rodecaster.core.schema import INPUT_SOURCE_NAMES, PathResolver
 from rodecaster.core.storage import TransferMountManager
 from rodecaster.core.tree import ValueTree
 from rodecaster.gui.dialogs.about_dialog import AboutDialog
+from rodecaster.gui.icons import make_mute_icon
 from rodecaster.gui.theme import (
     ACCENT_CYAN,
     ACCENT_GREEN,
-    ACCENT_ORANGE,
     ACCENT_RED,
     BG_DARKEST,
     BG_HOVER,
     BG_INPUT,
     BG_PANEL,
+    BORDER_FOCUS,
     BORDER_SUBTLE,
     STUDIO_STYLESHEET,
     TEXT_MUTED,
@@ -95,7 +95,7 @@ def parse_mix_level(val: object) -> float:
 
 class MainWindow(QMainWindow):
     """
-    Main console desktop window replicating the physical RØDECaster control surface.
+    Main studio companion window with unified layout and two-way hardware synchronization.
     """
 
     def __init__(self, client: RodecasterClient) -> None:
@@ -104,14 +104,13 @@ class MainWindow(QMainWindow):
         self.mount_mgr = TransferMountManager(client)
 
         self.setWindowTitle("RØDECaster Companion")
-        self.resize(1180, 840)
-        self.setMinimumSize(960, 680)
+        self.resize(1260, 890)
+        self.setMinimumSize(1020, 720)
         self.setStyleSheet(STUDIO_STYLESHEET)
 
         # State tracking
         self.current_bank = 0
-        self.edit_mode = False
-        self.visible_banks = 5
+        self.visible_banks = self.client.profile.max_user_banks
         self.selected_strip_idx: Optional[int] = None
         self.selected_pad_idx: Optional[int] = None
 
@@ -119,26 +118,70 @@ class MainWindow(QMainWindow):
         self.pad_buttons: list[SmartPadButton] = []
         self.pots: list[PotKnobWidget] = []
 
+        self._setup_menu_bar()
         self._setup_ui()
 
-        # Smooth 30fps refresh from live ValueTree
+        # 30fps refresh & hardware sync loop
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(33)
         self.poll_timer.timeout.connect(self._on_tick)
         self.poll_timer.start()
 
+    def _setup_menu_bar(self) -> None:
+        """Create standard application window menu bar (File, Tools, Help)."""
+        menu_bar = self.menuBar()
+
+        # --- File Menu ---
+        file_menu = menu_bar.addMenu("File")
+
+        act_save = QAction("Save Configuration Preset...", self)
+        act_save.setShortcut(QKeySequence("Ctrl+S"))
+        act_save.triggered.connect(self._on_save_preset)
+        file_menu.addAction(act_save)
+
+        act_load = QAction("Load Configuration Preset...", self)
+        act_load.setShortcut(QKeySequence("Ctrl+O"))
+        act_load.triggered.connect(self._on_load_preset)
+        file_menu.addAction(act_load)
+
+        file_menu.addSeparator()
+
+        act_exit = QAction("Exit", self)
+        act_exit.setShortcut(QKeySequence("Ctrl+Q"))
+        act_exit.triggered.connect(self.close)
+        file_menu.addAction(act_exit)
+
+        # --- Tools Menu ---
+        tools_menu = menu_bar.addMenu("Tools")
+
+        self.act_emmc_mode = QAction("eMMC Transfer Mode (Pad Audio Upload)", self)
+        self.act_emmc_mode.setCheckable(True)
+        self.act_emmc_mode.triggered.connect(self._on_transfer_mode_action)
+        tools_menu.addAction(self.act_emmc_mode)
+
+        act_normal_mode = QAction("Normal Console Mode", self)
+        act_normal_mode.triggered.connect(lambda: self.client.set_transfer_mode(0))
+        tools_menu.addAction(act_normal_mode)
+
+        # --- Help Menu ---
+        help_menu = menu_bar.addMenu("Help")
+
+        act_about = QAction("About RØDECaster Companion...", self)
+        act_about.triggered.connect(self._on_about_clicked)
+        help_menu.addAction(act_about)
+
     def _setup_ui(self) -> None:
         central = QWidget(self)
         self.setCentralWidget(central)
         main_layout = QVBoxLayout(central)
-        main_layout.setContentsMargins(12, 10, 12, 10)
+        main_layout.setContentsMargins(12, 8, 12, 10)
         main_layout.setSpacing(8)
 
-        # 1. Top Header Bar
+        # 1. Top Header Bar (Brand, Status, Headphone Pots, Master Mute)
         header = self._create_header_bar()
         main_layout.addWidget(header)
 
-        # 2. Main Studio Workspace (Left = Mixer, Right = Pots & Pads)
+        # 2. Main Studio Workspace Splitter (Left: Mixer, Right: Large SMART Pads)
         studio_splitter = QSplitter(Qt.Orientation.Horizontal)
         studio_splitter.setStyleSheet("QSplitter::handle { background-color: #2A2E38; width: 2px; }")
 
@@ -146,12 +189,12 @@ class MainWindow(QMainWindow):
         mixer_container = self._create_mixer_container()
         studio_splitter.addWidget(mixer_container)
 
-        # --- RIGHT: POTS & SMART PADS ---
-        right_container = self._create_right_container()
-        studio_splitter.addWidget(right_container)
+        # --- RIGHT: LARGE SMART PADS ---
+        pads_container = self._create_pads_container()
+        studio_splitter.addWidget(pads_container)
 
         studio_splitter.setStretchFactor(0, 5)
-        studio_splitter.setStretchFactor(1, 4)
+        studio_splitter.setStretchFactor(1, 5)
         main_layout.addWidget(studio_splitter, 1)
 
         # 3. Bottom Contextual Drawer / Inspector
@@ -165,84 +208,71 @@ class MainWindow(QMainWindow):
         self._build_pad_grid()
 
     def _create_header_bar(self) -> QFrame:
+        """Top bar housing brand, status pill, headphone pots, and master mute."""
         header = QFrame()
-        header.setFixedHeight(48)
+        header.setFixedHeight(72)
         header.setStyleSheet(
-            f"background-color: {BG_PANEL}; border: 1px solid {BORDER_SUBTLE}; border-radius: 8px; padding: 2px 10px;"
+            f"background-color: {BG_PANEL}; border: 1px solid {BORDER_SUBTLE}; border-radius: 8px; padding: 2px 12px;"
         )
         h_layout = QHBoxLayout(header)
-        h_layout.setContentsMargins(8, 0, 8, 0)
-        h_layout.setSpacing(12)
+        h_layout.setContentsMargins(6, 0, 6, 0)
+        h_layout.setSpacing(16)
 
-        # App Brand Title
+        # App Brand Title & Status Pill
+        v_brand = QVBoxLayout()
+        v_brand.setSpacing(2)
+        v_brand.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
         lbl_app = QLabel("RØDECASTER COMPANION")
-        lbl_app.setStyleSheet(f"color: {ACCENT_CYAN}; font-weight: 800; font-size: 13px; letter-spacing: 1px;")
-        h_layout.addWidget(lbl_app)
+        lbl_app.setStyleSheet(f"color: {ACCENT_CYAN}; font-weight: 800; font-size: 14px; letter-spacing: 1px;")
+        v_brand.addWidget(lbl_app)
 
-        # Status Pill
         self.lbl_status = QLabel("● Connecting to RØDECaster...")
-        self.lbl_status.setStyleSheet(f"color: {TEXT_MUTED}; font-weight: 600; font-size: 12px;")
-        h_layout.addWidget(self.lbl_status)
+        self.lbl_status.setStyleSheet(f"color: {TEXT_MUTED}; font-weight: 600; font-size: 11px;")
+        v_brand.addWidget(self.lbl_status)
+        h_layout.addLayout(v_brand)
 
         h_layout.addStretch()
 
-        # Master Emergency Mute Icon Button (Point 5: sleek icon button)
-        self.btn_master_mute = QPushButton("🔇")
+        # Headphone & Monitor Pots (HP 1, HP 2) placed on the top right
+        self.pots_layout = QHBoxLayout()
+        self.pots_layout.setSpacing(10)
+        self.pots_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        h_layout.addLayout(self.pots_layout)
+
+        # Separator between Pots and Master Mute
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.VLine)
+        sep.setStyleSheet(f"color: {BORDER_SUBTLE}; margin: 12px 4px;")
+        h_layout.addWidget(sep)
+
+        # Master Emergency Mute Button with clean vector icon
+        self.btn_master_mute = QPushButton()
         self.btn_master_mute.setCheckable(True)
-        self.btn_master_mute.setFixedSize(36, 32)
-        self.btn_master_mute.setToolTip("Master Emergency Mute (Killswitch)")
+        self.btn_master_mute.setFixedSize(38, 38)
+        self.btn_master_mute.setIconSize(QSize(22, 22))
+        self.btn_master_mute.setIcon(
+            make_mute_icon(QColor(TEXT_MUTED), QColor("#FFFFFF"), size=26)
+        )
+        self.btn_master_mute.setToolTip("Master Emergency Mute (Global Audio Killswitch)")
         self.btn_master_mute.setStyleSheet(
             f"""
             QPushButton {{
                 background-color: {BG_INPUT};
-                color: {TEXT_MUTED};
                 border: 1px solid {BORDER_SUBTLE};
                 border-radius: 6px;
-                font-size: 15px;
+            }}
+            QPushButton:hover {{
+                border-color: {ACCENT_RED};
             }}
             QPushButton:checked {{
                 background-color: {ACCENT_RED};
-                color: #FFFFFF;
                 border: 1px solid {ACCENT_RED};
             }}
             """
         )
         self.btn_master_mute.toggled.connect(self._on_master_mute_toggled)
         h_layout.addWidget(self.btn_master_mute)
-
-        # Presets Button (Point 6: Save & Load configuration)
-        btn_presets = QPushButton("📁 Presets ▾")
-        btn_presets.setFixedHeight(32)
-        menu_presets = QMenu(self)
-        act_save = menu_presets.addAction("Save Configuration Preset...")
-        act_save.triggered.connect(self._on_save_preset)
-        act_load = menu_presets.addAction("Load Configuration Preset...")
-        act_load.triggered.connect(self._on_load_preset)
-        btn_presets.setMenu(menu_presets)
-        h_layout.addWidget(btn_presets)
-
-        # USB Storage Transfer Mode Toggle Button
-        self.btn_transfer_mode = QPushButton("💾 eMMC Mode")
-        self.btn_transfer_mode.setCheckable(True)
-        self.btn_transfer_mode.setFixedHeight(32)
-        self.btn_transfer_mode.setToolTip("Switch USB to eMMC Storage Mode for Pad Audio Uploads")
-        self.btn_transfer_mode.setStyleSheet(
-            f"""
-            QPushButton:checked {{
-                background-color: {ACCENT_ORANGE};
-                color: #FFFFFF;
-                border: 1px solid {ACCENT_ORANGE};
-            }}
-            """
-        )
-        self.btn_transfer_mode.toggled.connect(self._on_transfer_mode_toggled)
-        h_layout.addWidget(self.btn_transfer_mode)
-
-        # About Button (Point 11: modal with description and MIT License)
-        btn_about = QPushButton("ℹ️ About")
-        btn_about.setFixedHeight(32)
-        btn_about.clicked.connect(self._on_about_clicked)
-        h_layout.addWidget(btn_about)
 
         return header
 
@@ -252,7 +282,7 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 8, 0)
         lay.setSpacing(8)
 
-        # Top Bar: Submix Selector
+        # Submix Selector
         bar_submix = QHBoxLayout()
         lbl = QLabel("Submix:")
         lbl.setStyleSheet("font-weight: 700; color: #FFFFFF; font-size: 11px;")
@@ -285,89 +315,65 @@ class MainWindow(QMainWindow):
 
         return widget
 
-    def _create_right_container(self) -> QWidget:
+    def _create_pads_container(self) -> QWidget:
+        """Right workspace container dedicated exclusively to SMART Pads."""
         widget = QWidget()
         lay = QVBoxLayout(widget)
         lay.setContentsMargins(8, 0, 0, 0)
         lay.setSpacing(10)
 
-        # 1. Output Pots Box (Point 8: exactly 2 pots on Duo, 4 on Pro II)
-        grp_pots = QGroupBox("Headphone & Monitor Outputs")
-        grp_pots.setStyleSheet("QGroupBox { font-size: 11px; font-weight: 700; color: #A0A5B2; }")
-        lay_pots = QHBoxLayout(grp_pots)
-        lay_pots.setContentsMargins(10, 8, 10, 8)
-        lay_pots.setSpacing(16)
-        lay_pots.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        self.pots_layout = lay_pots
-        lay.addWidget(grp_pots)
-
-        # 2. SMART Pads Container
         grp_pads = QGroupBox("SMART Pads Matrix")
-        grp_pads.setStyleSheet("QGroupBox { font-size: 11px; font-weight: 700; color: #A0A5B2; }")
+        grp_pads.setStyleSheet("QGroupBox { font-size: 12px; font-weight: 700; color: #A0A5B2; }")
         lay_pads = QVBoxLayout(grp_pads)
-        lay_pads.setContentsMargins(8, 8, 8, 8)
-        lay_pads.setSpacing(8)
+        lay_pads.setContentsMargins(12, 10, 12, 10)
+        lay_pads.setSpacing(10)
 
-        # Bank Navigation Bar & Edit Mode Toggle (Point 9)
-        bank_bar = QHBoxLayout()
-        bank_bar.setSpacing(6)
+        # --- 2-Tier Pagination Controls ---
+        pag_container = QFrame()
+        pag_container.setStyleSheet(
+            f"background-color: {BG_PANEL}; border: 1px solid {BORDER_SUBTLE}; border-radius: 6px; padding: 6px 10px;"
+        )
+        pag_lay = QVBoxLayout(pag_container)
+        pag_lay.setSpacing(6)
 
-        btn_prev = QPushButton("◀")
-        btn_prev.setFixedSize(28, 28)
-        btn_prev.clicked.connect(self._on_prev_bank)
-        bank_bar.addWidget(btn_prev)
+        # Row 1: Clear < Prev and Next > buttons with Bank label in middle
+        row1 = QHBoxLayout()
+        row1.setSpacing(12)
 
-        lbl_bank = QLabel("Bank:")
-        lbl_bank.setStyleSheet("font-weight: 700; color: #FFFFFF; font-size: 11px;")
-        bank_bar.addWidget(lbl_bank)
+        self.btn_prev_bank = QPushButton("< Prev")
+        self.btn_prev_bank.setFixedSize(100, 30)
+        self.btn_prev_bank.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        self.btn_prev_bank.clicked.connect(self._on_prev_bank)
+        row1.addWidget(self.btn_prev_bank)
 
+        self.lbl_bank_title = QLabel(f"Bank {self.current_bank + 1} of {self.visible_banks}")
+        self.lbl_bank_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_bank_title.setStyleSheet("font-size: 12px; font-weight: 800; color: #FFFFFF;")
+        row1.addWidget(self.lbl_bank_title, 1)
+
+        self.btn_next_bank = QPushButton("Next >")
+        self.btn_next_bank.setFixedSize(100, 30)
+        self.btn_next_bank.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        self.btn_next_bank.clicked.connect(self._on_next_bank)
+        row1.addWidget(self.btn_next_bank)
+
+        pag_lay.addLayout(row1)
+
+        # Row 2 (Underneath): Numerical list of bank numbers with current bank highlighted
         self.bank_btn_layout = QHBoxLayout()
-        self.bank_btn_layout.setSpacing(4)
+        self.bank_btn_layout.setSpacing(6)
+        self.bank_btn_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.bank_btn_group = QButtonGroup(self)
         self.bank_btn_group.idClicked.connect(self._on_bank_clicked)
-        bank_bar.addLayout(self.bank_btn_layout)
+        pag_lay.addLayout(self.bank_btn_layout)
 
-        btn_next = QPushButton("▶")
-        btn_next.setFixedSize(28, 28)
-        btn_next.clicked.connect(self._on_next_bank)
-        bank_bar.addWidget(btn_next)
+        lay_pads.addWidget(pag_container)
 
-        bank_bar.addStretch()
-
-        # Edit Mode Toggle Switch (Point 9)
-        self.chk_edit_mode = QPushButton("✏️ Edit Pads")
-        self.chk_edit_mode.setCheckable(True)
-        self.chk_edit_mode.setFixedHeight(28)
-        self.chk_edit_mode.setToolTip("Toggle Edit Mode: Click to select pad for editing, double-click to play.")
-        self.chk_edit_mode.setStyleSheet(
-            f"""
-            QPushButton {{
-                background-color: {BG_INPUT};
-                color: {TEXT_MUTED};
-                border: 1px solid {BORDER_SUBTLE};
-                border-radius: 4px;
-                padding: 2px 10px;
-                font-weight: 700;
-                font-size: 11px;
-            }}
-            QPushButton:checked {{
-                background-color: {ACCENT_CYAN};
-                color: {BG_DARKEST};
-                border: 1px solid {ACCENT_CYAN};
-            }}
-            """
-        )
-        self.chk_edit_mode.toggled.connect(self._on_edit_mode_toggled)
-        bank_bar.addWidget(self.chk_edit_mode)
-
-        lay_pads.addLayout(bank_bar)
-
-        # Pad Grid (Square buttons)
+        # Pad Grid (Large 160x160 square buttons)
         grid_container = QWidget()
         self.grid_layout = QGridLayout(grid_container)
-        self.grid_layout.setContentsMargins(0, 4, 0, 4)
-        self.grid_layout.setSpacing(8)
+        self.grid_layout.setContentsMargins(0, 6, 0, 6)
+        self.grid_layout.setSpacing(12)
         self.grid_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay_pads.addWidget(grid_container, 1)
 
@@ -382,7 +388,6 @@ class MainWindow(QMainWindow):
             s.deleteLater()
         self.strips.clear()
 
-        # De-duplicate channels by channelInputSource
         with self.client.lock:
             root = self.client.root
             if not root:
@@ -391,7 +396,6 @@ class MainWindow(QMainWindow):
             channels = [c for c in root.children if c.type_name == "CHANNEL"]
             phys_count = self.client.profile.physical_faders
 
-            # Read source colors from INPUTSOURCE
             source_colors: dict[int, str] = {}
             for path, node in root.find_all("INPUTSOURCE"):
                 src_id = int(node.props.get("inputId", -1))
@@ -428,7 +432,6 @@ class MainWindow(QMainWindow):
             self.strips.append(strip)
             self.strips_layout.addWidget(strip)
 
-            # Divider between physical faders and virtual faders
             if disp_idx == phys_count - 1:
                 sep = QFrame()
                 sep.setFrameShape(QFrame.Shape.VLine)
@@ -436,13 +439,12 @@ class MainWindow(QMainWindow):
                 self.strips_layout.addWidget(sep)
 
     def _build_pots(self) -> None:
-        """Create headphone and monitor pots (2 for Duo, 4 for Pro II)."""
+        """Create headphone and monitor pots (2 for Duo, 4 for Pro II) in the top bar."""
         for p in self.pots:
             p.deleteLater()
         self.pots.clear()
 
-        # On RØDECaster Duo, there are physically only 2 knobs: HP 1 & HP 2!
-        pot_count = self.client.profile.headphone_pots  # 2 for Duo, 4 for Pro II
+        pot_count = self.client.profile.headphone_pots
         labels = ["HP 1", "HP 2", "HP 3", "HP 4"]
 
         for idx in range(pot_count):
@@ -452,7 +454,7 @@ class MainWindow(QMainWindow):
             self.pots_layout.addWidget(pot)
 
     def _build_pad_grid(self) -> None:
-        """Create square SMART Pad buttons."""
+        """Create large square SMART Pad buttons."""
         for p in self.pad_buttons:
             p.deleteLater()
         self.pad_buttons.clear()
@@ -460,12 +462,11 @@ class MainWindow(QMainWindow):
         prof = self.client.profile
         pads_per_bank = prof.pads_per_bank
 
-        self._rebuild_bank_buttons()
+        self._update_pagination_ui()
 
         for slot in range(pads_per_bank):
             pad_idx = self.current_bank * pads_per_bank + slot
             btn = SmartPadButton(slot_in_bank=slot, pad_idx=pad_idx, parent=self)
-            btn.set_edit_mode(self.edit_mode)
             btn.pad_triggered.connect(self._on_pad_triggered)
             btn.pad_selected.connect(self._on_pad_selected)
 
@@ -473,7 +474,12 @@ class MainWindow(QMainWindow):
             self.grid_layout.addWidget(btn, row, col)
             self.pad_buttons.append(btn)
 
-    def _rebuild_bank_buttons(self) -> None:
+    def _update_pagination_ui(self) -> None:
+        """Refresh < Prev / Next > states and numerical bank buttons."""
+        self.lbl_bank_title.setText(f"Bank {self.current_bank + 1} of {self.visible_banks}")
+        self.btn_prev_bank.setEnabled(self.current_bank > 0)
+        self.btn_next_bank.setEnabled(self.current_bank < self.visible_banks - 1)
+
         while self.bank_btn_layout.count() > 0:
             item = self.bank_btn_layout.takeAt(0)
             if item.widget():
@@ -481,10 +487,42 @@ class MainWindow(QMainWindow):
 
         for b in range(self.visible_banks):
             btn = QPushButton(str(b + 1))
-            btn.setFixedSize(28, 28)
+            btn.setFixedSize(36, 28)
             btn.setCheckable(True)
-            if b == self.current_bank:
-                btn.setChecked(True)
+            is_active = (b == self.current_bank)
+            btn.setChecked(is_active)
+
+            if is_active:
+                btn.setStyleSheet(
+                    f"""
+                    QPushButton {{
+                        background-color: {ACCENT_CYAN};
+                        color: {BG_DARKEST};
+                        border: 2px solid {ACCENT_CYAN};
+                        border-radius: 4px;
+                        font-weight: 800;
+                        font-size: 11px;
+                    }}
+                    """
+                )
+            else:
+                btn.setStyleSheet(
+                    f"""
+                    QPushButton {{
+                        background-color: {BG_INPUT};
+                        color: {TEXT_MUTED};
+                        border: 1px solid {BORDER_SUBTLE};
+                        border-radius: 4px;
+                        font-weight: 600;
+                        font-size: 11px;
+                    }}
+                    QPushButton:hover {{
+                        color: #FFFFFF;
+                        border-color: {ACCENT_CYAN};
+                    }}
+                    """
+                )
+
             self.bank_btn_group.addButton(btn, b)
             self.bank_btn_layout.addWidget(btn)
 
@@ -496,10 +534,10 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText(
                 f"● Connected: {self.client.system_name} (FW {self.client.firmware_version} • {self.client.serial_number})"
             )
-            self.lbl_status.setStyleSheet(f"color: {ACCENT_GREEN}; font-weight: 600; font-size: 12px;")
+            self.lbl_status.setStyleSheet(f"color: {ACCENT_GREEN}; font-weight: 600; font-size: 11px;")
         else:
             self.lbl_status.setText("● Offline (Device not detected)")
-            self.lbl_status.setStyleSheet(f"color: {ACCENT_RED}; font-weight: 600; font-size: 12px;")
+            self.lbl_status.setStyleSheet(f"color: {ACCENT_RED}; font-weight: 600; font-size: 11px;")
             return
 
         with self.client.lock:
@@ -520,24 +558,33 @@ class MainWindow(QMainWindow):
             sys_node = root.resolve_path(sys_path) if sys_path else None
             transfer_mode = int(sys_node.props.get("transferModeType", 0)) if sys_node else 0
 
+            gui_path = PathResolver.resolve_path(root, "GUI") or [7]
+            gui_node = root.resolve_path(gui_path)
+            hw_bank = int(gui_node.props.get("selectedBank", 0)) if gui_node else 0
+
             pads_path = PathResolver.resolve_path(root, "SOUNDPADS")
             pads_root = root.resolve_path(pads_path) if pads_path else None
             all_pads = [c for c in pads_root.children if c.type_name == "PAD"] if pads_root else []
 
-        # Master emergency mute button
+        # Synchronize hardware bank if changed on console touchscreen
+        if hw_bank != self.current_bank:
+            self.current_bank = hw_bank
+            self._build_pad_grid()
+
+        # Master emergency mute icon button
         if self.btn_master_mute.isChecked() != emerg_mute:
             self.btn_master_mute.blockSignals(True)
             self.btn_master_mute.setChecked(emerg_mute)
             self.btn_master_mute.blockSignals(False)
 
-        # Transfer mode toggle
+        # eMMC Transfer Mode Menu Action
         is_emmc = (transfer_mode == 2)
-        if self.btn_transfer_mode.isChecked() != is_emmc:
-            self.btn_transfer_mode.blockSignals(True)
-            self.btn_transfer_mode.setChecked(is_emmc)
-            self.btn_transfer_mode.blockSignals(False)
+        if self.act_emmc_mode.isChecked() != is_emmc:
+            self.act_emmc_mode.blockSignals(True)
+            self.act_emmc_mode.setChecked(is_emmc)
+            self.act_emmc_mode.blockSignals(False)
 
-        # Update Faders from MIX nodes
+        # Update Faders from active Submix MIX nodes
         submix_id = self.cmb_submix.currentData() or 13
         mix_col = 1 if submix_id == 13 else max(0, min(int(submix_id), 12))
 
@@ -550,7 +597,6 @@ class MainWindow(QMainWindow):
                 strip.set_mute(bool(ch_node.props.get("channelOutputMute", False)))
                 strip.set_solo(bool(ch_node.props.get("channelCueEnable", False)))
 
-            # Read level from MIX node
             mix_idx = src_id * 13 + mix_col
             if 0 <= mix_idx < len(mixes):
                 mix_node = mixes[mix_idx]
@@ -563,7 +609,7 @@ class MainWindow(QMainWindow):
             if idx < len(pots):
                 pot.set_level(int(pots[idx].props.get("potLevel", 0)))
 
-        # Update Pads
+        # Update SMART Pads
         pads_by_idx = {int(p.props.get("padIdx", -1)): p for p in all_pads}
         prof = self.client.profile
         pads_per_bank = prof.pads_per_bank
@@ -588,6 +634,7 @@ class MainWindow(QMainWindow):
                 pactive = bool(pnode.props.get("padActive", False))
                 prog = float(pnode.props.get("padProgress", 0.0) or 0.0)
                 pmode = int(pnode.props.get("padPlayMode", 0))
+                pgain = float(pnode.props.get("padGain", 0.0))
 
                 btn.update_state(
                     pad_name=pname,
@@ -596,13 +643,13 @@ class MainWindow(QMainWindow):
                     is_active=pactive,
                     progress=prog,
                     play_mode=pmode,
+                    gain_db=pgain,
                     is_occupied=True,
                 )
 
     # --- Interaction Events ---
 
     def _on_strip_fader_changed(self, ch_idx: int, level: int) -> None:
-        """When a user drags a fader, update the live MIX level and FADER level."""
         ratio = max(0.0, min(1.0, level / 127.0))
         mix_str = f"{ratio:.6f}|{ratio:.6f}"
 
@@ -621,14 +668,12 @@ class MainWindow(QMainWindow):
             if src_id == -1:
                 return
 
-            # Find root child index of this MIX node
             mix_pairs = [(i, child) for i, child in enumerate(root.children) if child.type_name == "MIX"]
             target_mix_idx = src_id * 13 + mix_col
             if target_mix_idx < len(mix_pairs):
                 root_mix_pos = mix_pairs[target_mix_idx][0]
                 self.client.set_property([root_mix_pos], "mixLevelWithAnchor", mix_str, type_tag=VarType.STRING)
 
-            # Also update PHYSICALINTERFACE FADER if channel has one
             phys = root.resolve_path([0])
             if phys:
                 fader_pairs = [(i, child) for i, child in enumerate(phys.children) if child.type_name == "FADER"]
@@ -664,15 +709,12 @@ class MainWindow(QMainWindow):
         self.selected_strip_idx = ch_idx
         self.selected_pad_idx = None
 
-        # Highlight strip
         for s in self.strips:
             s.set_selected(s.channel_idx == ch_idx)
 
-        # Unhighlight pads
         for p in self.pad_buttons:
             p.set_selected(False)
 
-        # Open Channel in bottom inspector
         strip = next((s for s in self.strips if s.channel_idx == ch_idx), None)
         if strip:
             self.inspector.show_channel(ch_idx, strip.source_id, strip.source_name, strip.color_hex)
@@ -695,10 +737,12 @@ class MainWindow(QMainWindow):
                 path = [0, pot_children[pot_idx]]
                 self.client.set_property(path, "potLevel", level, type_tag=VarType.INT32)
 
-    def _on_pad_triggered(self, slot_in_bank: int) -> None:
-        self.client.trigger_pad_button(slot_in_bank)
+    def _on_pad_triggered(self, pad_idx: int) -> None:
+        """Trigger accurate playback for this specific pad index across any bank."""
+        self.client.trigger_pad(pad_idx)
 
     def _on_pad_selected(self, pad_idx: int, slot_in_bank: int) -> None:
+        """Select pad for editing in the bottom inspector."""
         self.selected_pad_idx = pad_idx
         self.selected_strip_idx = None
 
@@ -710,18 +754,12 @@ class MainWindow(QMainWindow):
 
         self.inspector.show_pad(pad_idx, slot_in_bank, self.current_bank)
 
-    def _on_edit_mode_toggled(self, checked: bool) -> None:
-        self.edit_mode = checked
-        for p in self.pad_buttons:
-            p.set_edit_mode(checked)
-
     def _on_prev_bank(self) -> None:
         if self.current_bank > 0:
             self._switch_bank(self.current_bank - 1)
 
     def _on_next_bank(self) -> None:
-        prof = self.client.profile
-        if self.current_bank < prof.max_user_banks - 1:
+        if self.current_bank < self.visible_banks - 1:
             self._switch_bank(self.current_bank + 1)
 
     def _on_bank_clicked(self, bank_id: int) -> None:
@@ -729,9 +767,6 @@ class MainWindow(QMainWindow):
 
     def _switch_bank(self, bank: int) -> None:
         self.current_bank = bank
-        btn = self.bank_btn_group.button(bank)
-        if btn:
-            btn.setChecked(True)
         self.client.set_selected_bank(bank)
         self._build_pad_grid()
 
@@ -746,7 +781,7 @@ class MainWindow(QMainWindow):
     def _on_master_mute_toggled(self, checked: bool) -> None:
         self.client.set_emergency_mute(checked)
 
-    def _on_transfer_mode_toggled(self, checked: bool) -> None:
+    def _on_transfer_mode_action(self, checked: bool) -> None:
         target_mode = 2 if checked else 0
 
         def _worker() -> None:

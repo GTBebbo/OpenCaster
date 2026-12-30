@@ -1,14 +1,14 @@
 """
 RØDECaster Linux Companion - Channel Strip Fader Widget.
-Custom vertical fader with dynamic channel color badges, solo/mute toggles,
-and selection support for the bottom inspector.
+Custom vertical fader with dynamic channel color badges, vector Solo (Ear) & Mute (Speaker Slash)
+icons, level readout, and selection support for the bottom inspector.
 MIT License - PySide6 LGPLv3 core only.
 """
 
 from __future__ import annotations
 
 from typing import Optional
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QMouseEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from rodecaster.gui.icons import make_mute_icon, make_solo_icon
 from rodecaster.gui.theme import (
     ACCENT_CYAN,
     ACCENT_GREEN,
@@ -38,7 +39,7 @@ from rodecaster.gui.theme import (
 class ChannelStripWidget(QFrame):
     """
     Channel strip widget representing a physical or virtual fader channel.
-    Displays dynamic channel color badge, level slider, percentage, and solo/mute.
+    Displays dynamic channel color badge, level slider, percentage, and vector solo/mute buttons.
     """
 
     fader_changed = Signal(int, int)  # (channel_idx, level_0_to_127)
@@ -64,7 +65,7 @@ class ChannelStripWidget(QFrame):
         self.is_selected = False
 
         self._updating = False
-        self.setFixedWidth(82)
+        self.setFixedWidth(84)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self._setup_ui()
@@ -106,26 +107,31 @@ class ChannelStripWidget(QFrame):
         self.slider.valueChanged.connect(self._on_slider_changed)
         layout.addWidget(self.slider, 1, Qt.AlignmentFlag.AlignHCenter)
 
-        # 4. Solo & Mute Buttons
+        # 4. Solo (Ear) & Mute (Speaker Slash) Icon Buttons
         btn_box = QHBoxLayout()
         btn_box.setSpacing(4)
 
-        self.btn_solo = QPushButton("S")
+        # Solo Button with clean vector Ear icon
+        self.btn_solo = QPushButton()
         self.btn_solo.setCheckable(True)
-        self.btn_solo.setFixedSize(28, 24)
-        self.btn_solo.setFont(QFont("Arial", 9, QFont.Weight.Bold))
-        self.btn_solo.setToolTip("Solo Channel (PFL / Cue)")
+        self.btn_solo.setFixedSize(32, 28)
+        self.btn_solo.setIconSize(QSize(18, 18))
+        self.btn_solo.setIcon(
+            make_solo_icon(QColor(TEXT_MUTED), QColor(BG_DARKEST))
+        )
+        self.btn_solo.setToolTip("Solo Channel (Cue / Ear Monitoring)")
         self.btn_solo.setStyleSheet(
             f"""
             QPushButton {{
                 background-color: {BG_INPUT};
-                color: {TEXT_MUTED};
                 border: 1px solid {BORDER_SUBTLE};
                 border-radius: 4px;
             }}
+            QPushButton:hover {{
+                border-color: {ACCENT_GREEN};
+            }}
             QPushButton:checked {{
                 background-color: {ACCENT_GREEN};
-                color: {BG_DARKEST};
                 border: 1px solid {ACCENT_GREEN};
             }}
             """
@@ -133,22 +139,27 @@ class ChannelStripWidget(QFrame):
         self.btn_solo.toggled.connect(self._on_solo_toggled)
         btn_box.addWidget(self.btn_solo)
 
-        self.btn_mute = QPushButton("M")
+        # Mute Button with clean vector Speaker Slash icon
+        self.btn_mute = QPushButton()
         self.btn_mute.setCheckable(True)
-        self.btn_mute.setFixedSize(28, 24)
-        self.btn_mute.setFont(QFont("Arial", 9, QFont.Weight.Bold))
-        self.btn_mute.setToolTip("Mute Channel Output")
+        self.btn_mute.setFixedSize(32, 28)
+        self.btn_mute.setIconSize(QSize(18, 18))
+        self.btn_mute.setIcon(
+            make_mute_icon(QColor(TEXT_MUTED), QColor("#FFFFFF"))
+        )
+        self.btn_mute.setToolTip("Mute Channel (Mute Output)")
         self.btn_mute.setStyleSheet(
             f"""
             QPushButton {{
                 background-color: {BG_INPUT};
-                color: {TEXT_MUTED};
                 border: 1px solid {BORDER_SUBTLE};
                 border-radius: 4px;
             }}
+            QPushButton:hover {{
+                border-color: {ACCENT_RED};
+            }}
             QPushButton:checked {{
                 background-color: {ACCENT_RED};
-                color: #FFFFFF;
                 border: 1px solid {ACCENT_RED};
             }}
             """

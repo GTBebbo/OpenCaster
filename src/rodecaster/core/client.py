@@ -255,6 +255,46 @@ class RodecasterClient:
         threading.Thread(target=_release, daemon=True, name="pad-btn-pulse").start()
         return True
 
+    def trigger_pad(self, pad_idx: int) -> bool:
+        """
+        Trigger SMART pad playback for a specific pad index across any bank.
+        Synchronizes the console's active bank and triggers accurate playback.
+        """
+        with self.lock:
+            if self.root is None:
+                return False
+
+            pads_path = PathResolver.resolve_path(self.root, "SOUNDPADS")
+            pads_root = self.root.resolve_path(pads_path) if pads_path else None
+            pad_node_path = None
+            pad_type = 1
+            if pads_root:
+                for pos, p in enumerate(pads_root.children):
+                    if p.props.get("padIdx") == pad_idx:
+                        pad_node_path = pads_path + [pos]
+                        pad_type = int(p.props.get("padType", 1))
+                        break
+
+            gui_path = PathResolver.resolve_path(self.root, "GUI") or [7]
+            gui_node = self.root.resolve_path(gui_path)
+            current_bank = int(gui_node.props.get("selectedBank", 0)) if gui_node else 0
+
+        target_bank = pad_idx // self.profile.pads_per_bank
+        target_slot = pad_idx % self.profile.pads_per_bank
+
+        # 1. Align console hardware bank if needed
+        if current_bank != target_bank:
+            self.set_selected_bank(target_bank)
+            time.sleep(0.04)
+
+        # 2. If it's a sound pad, set padTransportReqSignal directly on the pad node
+        if pad_node_path and pad_type == 1:
+            req_sig = f"play_{time.time():.3f}"
+            self.set_property(pad_node_path, "padTransportReqSignal", req_sig, type_tag=VarType.STRING)
+
+        # 3. Pulse physical PADBUTTON for hardware engine & FX state
+        return self.trigger_pad_button(target_slot)
+
     def ensure_pad_effect_node(self, pad_idx: int) -> Optional[int]:
         """
         Ensure an EFFECTS_PARAMETERS node exists under PADEFFECTS for this padIdx.
