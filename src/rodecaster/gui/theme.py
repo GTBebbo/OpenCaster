@@ -199,6 +199,29 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0;
 }}
 
+QScrollBar:horizontal {{
+    background: {BG_DARKEST};
+    height: 12px;
+    margin: 2px 0;
+    border-radius: 6px;
+}}
+
+QScrollBar::handle:horizontal {{
+    background: {BG_SURFACE};
+    min-width: 36px;
+    border-radius: 5px;
+    border: 1px solid {BORDER_SUBTLE};
+}}
+
+QScrollBar::handle:horizontal:hover {{
+    background: {BG_HOVER};
+    border-color: {ACCENT_CYAN};
+}}
+
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+    width: 0;
+}}
+
 QTreeWidget {{
     background-color: {BG_INPUT};
     border: 1px solid {BORDER_SUBTLE};

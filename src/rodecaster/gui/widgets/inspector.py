@@ -237,50 +237,12 @@ class ContextualInspector(QWidget):
         row_color.addWidget(self.cmb_channel_color, 1)
         lay.addLayout(row_color)
 
-        # Row 2: Stereo Pan Balance Slider
-        grp_pan = QFrame()
-        grp_pan.setStyleSheet(f"background-color: {BG_INPUT}; border-radius: 6px; padding: 6px;")
-        lay_pan = QVBoxLayout(grp_pan)
-        lay_pan.setSpacing(4)
-
-        row_pan_header = QHBoxLayout()
-        lbl_p = QLabel("Stereo Pan:")
-        lbl_p.setStyleSheet("font-size: 11px; font-weight: 700; color: #FFFFFF;")
-        row_pan_header.addWidget(lbl_p)
-
-        self.lbl_pan_val = QLabel("Center (0)")
-        self.lbl_pan_val.setStyleSheet(f"font-size: 10px; font-weight: 700; color: {ACCENT_CYAN};")
-        row_pan_header.addWidget(self.lbl_pan_val, 0, Qt.AlignmentFlag.AlignRight)
-        lay_pan.addLayout(row_pan_header)
-
-        self.sld_pan = QSlider(Qt.Orientation.Horizontal)
-        self.sld_pan.setRange(-100, 100)
-        self.sld_pan.setValue(0)
-        self.sld_pan.valueChanged.connect(self._on_pan_changed)
-        lay_pan.addWidget(self.sld_pan)
-
-        row_pan_labels = QHBoxLayout()
-        lbl_l = QLabel("L 100%")
-        lbl_l.setStyleSheet(f"font-size: 9px; color: {TEXT_MUTED};")
-        row_pan_labels.addWidget(lbl_l)
-        row_pan_labels.addStretch()
-        lbl_r = QLabel("R 100%")
-        lbl_r.setStyleSheet(f"font-size: 9px; color: {TEXT_MUTED};")
-        row_pan_labels.addWidget(lbl_r)
-        lay_pan.addLayout(row_pan_labels)
-        lay.addWidget(grp_pan)
-
-        # Row 3: Actions
+        # Row 2: Unity Gain Action
         row_act = QHBoxLayout()
         row_act.setSpacing(8)
 
-        btn_center = QPushButton("Center Pan")
-        btn_center.setFixedHeight(26)
-        btn_center.clicked.connect(lambda: self.sld_pan.setValue(0))
-        row_act.addWidget(btn_center)
-
         btn_unity = QPushButton("Set Fader to Unity (0 dB)")
-        btn_unity.setFixedHeight(26)
+        btn_unity.setFixedHeight(28)
         btn_unity.setStyleSheet(f"background-color: {ACCENT_CYAN}; color: {BG_DARKEST}; font-weight: 800;")
         btn_unity.clicked.connect(self._on_unity_clicked)
         row_act.addWidget(btn_unity, 1)
@@ -465,21 +427,6 @@ class ContextualInspector(QWidget):
         # Set active color
         self.cmb_channel_color.set_color_hex(color_hex)
 
-        # Read pan from channel
-        with self.client.lock:
-            root = self.client.root
-            if root and channel_pos_in_root < len(root.children):
-                ch_node = root.children[channel_pos_in_root]
-                pan_val = float(ch_node.props.get("channelPan", 0.5))
-            else:
-                pan_val = 0.5
-
-        slider_val = int(round((pan_val - 0.5) * 200.0))
-        self.sld_pan.blockSignals(True)
-        self.sld_pan.setValue(slider_val)
-        self.sld_pan.blockSignals(False)
-        self._update_pan_label(slider_val)
-
     def show_pad(self, pad_idx: int, slot_in_bank: int, bank_idx: int) -> None:
         self.current_pad_idx = pad_idx
         self.current_bank_idx = bank_idx
@@ -566,21 +513,6 @@ class ContextualInspector(QWidget):
                             self.client.set_property(path, "inputColour", argb_str, type_tag=VarType.STRING)
                             break
             self.channel_color_changed.emit(self.current_channel_src_id, hex_str)
-
-    def _on_pan_changed(self, value: int) -> None:
-        self._update_pan_label(value)
-        # Convert -100..100 to 0.0..1.0
-        pan_val = (value + 100) / 200.0
-        if self.current_channel_pos_in_root is not None:
-            self.client.set_channel_pan(self.current_channel_pos_in_root, pan_val)
-
-    def _update_pan_label(self, value: int) -> None:
-        if value == 0:
-            self.lbl_pan_val.setText("Center (0)")
-        elif value < 0:
-            self.lbl_pan_val.setText(f"L {abs(value)}%")
-        else:
-            self.lbl_pan_val.setText(f"R {value}%")
 
     def _on_unity_clicked(self) -> None:
         if self.current_channel_pos_in_root is not None:

@@ -202,7 +202,8 @@ class MainWindow(QMainWindow):
         studio_splitter.addWidget(pads_column)
 
         studio_splitter.setStretchFactor(0, 6)
-        studio_splitter.setStretchFactor(1, 5)
+        studio_splitter.setStretchFactor(1, 4)
+        studio_splitter.setSizes([720, 480])
         main_layout.addWidget(studio_splitter, 1)
 
         # Build dynamic widgets
@@ -215,7 +216,7 @@ class MainWindow(QMainWindow):
         header = QFrame()
         header.setFixedHeight(72)
         header.setStyleSheet(
-            f"background-color: {BG_PANEL}; border: 1px solid {BORDER_SUBTLE}; border-radius: 8px; padding: 2px 12px;"
+            f"background-color: {BG_PANEL}; border: none; border-radius: 8px; padding: 2px 12px;"
         )
         h_layout = QHBoxLayout(header)
         h_layout.setContentsMargins(6, 0, 6, 0)
@@ -227,11 +228,15 @@ class MainWindow(QMainWindow):
         v_brand.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         lbl_app = QLabel("RØDECASTER COMPANION")
-        lbl_app.setStyleSheet(f"color: {ACCENT_CYAN}; font-weight: 800; font-size: 14px; letter-spacing: 1px;")
+        lbl_app.setStyleSheet(
+            f"color: {ACCENT_CYAN}; font-weight: 900; font-size: 17px; letter-spacing: 1px; border: none; background: transparent;"
+        )
         v_brand.addWidget(lbl_app)
 
         self.lbl_status = QLabel("● Connecting to RØDECaster...")
-        self.lbl_status.setStyleSheet(f"color: {TEXT_MUTED}; font-weight: 600; font-size: 11px;")
+        self.lbl_status.setStyleSheet(
+            f"color: {TEXT_MUTED}; font-weight: 600; font-size: 11px; border: none; background: transparent;"
+        )
         v_brand.addWidget(self.lbl_status)
         h_layout.addLayout(v_brand)
 
@@ -336,8 +341,8 @@ class MainWindow(QMainWindow):
 
         strips_widget = QWidget()
         self.strips_layout = QHBoxLayout(strips_widget)
-        self.strips_layout.setContentsMargins(0, 0, 0, 0)
-        self.strips_layout.setSpacing(8)
+        self.strips_layout.setContentsMargins(0, 0, 0, 16)
+        self.strips_layout.setSpacing(10)
         self.strips_layout.setAlignment(Qt.AlignmentFlag.AlignLeft)
 
         scroll.setWidget(strips_widget)
