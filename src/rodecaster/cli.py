@@ -65,23 +65,44 @@ def cmd_status(args: argparse.Namespace) -> int:
                 return 0
 
             phys = root.resolve_path([0])
-            faders = [c for c in phys.children if c.type_name == "FADER"] if phys else []
             channels = [c for c in root.children if c.type_name == "CHANNEL"]
+            mixes = [c for c in root.children if c.type_name == "MIX"]
             pads_path = PathResolver.resolve_path(root, "SOUNDPADS")
             pads_root = root.resolve_path(pads_path) if pads_path else None
             pads = [c for c in pads_root.children if c.type_name == "PAD"] if pads_root else []
 
-        print("\n--- Channels & Faders ---")
+        print("\n--- Channels & Faders (Main Mix) ---")
+        seen_sources: set[int] = set()
+        active_idx = 0
+        phys_count = client.profile.physical_faders
+
         for idx, ch in enumerate(channels):
             src_id = int(ch.props.get("channelInputSource", -1))
-            if src_id == -1:
+            if src_id == -1 or src_id in seen_sources:
                 continue
+            seen_sources.add(src_id)
+            active_idx += 1
+
             src_name = INPUT_SOURCE_NAMES.get(src_id, f"SRC {src_id}")
             muted = bool(ch.props.get("channelOutputMute", False))
             soloed = bool(ch.props.get("channelCueEnable", False))
-            lvl = faders[idx].props.get("faderLevel", 0) if idx < len(faders) else 0
-            pct = int(round((lvl / 127.0) * 100))
-            print(f"  CH {idx + 1:02d} | {src_name:<12} | Level: {lvl:>3} ({pct:>3}%) | Mute: {'YES' if muted else ' NO'} | Solo: {'YES' if soloed else ' NO'}")
+
+            # Mix level (Submix 13 / Main Mix uses column 1)
+            mix_idx = src_id * 13 + 1
+            mix_node = mixes[mix_idx] if 0 <= mix_idx < len(mixes) else None
+            ratio = 0.0
+            if mix_node:
+                raw_level = mix_node.props.get("mixLevelWithAnchor", 0.0)
+                if isinstance(raw_level, str) and "|" in raw_level:
+                    raw_level = raw_level.split("|", 1)[0]
+                try:
+                    ratio = float(raw_level)
+                except ValueError:
+                    ratio = 0.0
+            lvl_127 = int(round(ratio * 127.0))
+            pct = int(round(ratio * 100))
+            fader_type = "PHYS" if (active_idx <= phys_count) else "VIRT"
+            print(f"  [{fader_type}] CH {active_idx:02d} | {src_name:<10} | Level: {lvl_127:>3} ({pct:>3}%) | Mute: {'YES' if muted else ' NO'} | Solo: {'YES' if soloed else ' NO'}")
 
         print(f"\n--- SMART Pads ({len(pads)} configured) ---")
         for p in pads:
