@@ -552,6 +552,25 @@ class RodecasterClient:
 
         return f"Deleted Pad #{pad_idx + 1} from SyncTree."
 
+    def remove_pad_node(self, pad_idx: int, mount_root: Optional[Path] = None) -> bool:
+        """Find the pad by pad_idx and delete it using delete_pad_node."""
+        with self.lock:
+            if not self.root:
+                return False
+            pads_path = PathResolver.resolve_path(self.root, "SOUNDPADS") or [666]
+            pads_root = self.root.resolve_path(pads_path)
+            if not pads_root:
+                return False
+            target_pos = None
+            for pos, p in enumerate(pads_root.children):
+                if int(p.props.get("padIdx", -1)) == pad_idx:
+                    target_pos = pos
+                    break
+        if target_pos is not None:
+            self.delete_pad_node(pad_idx, target_pos, mount_root=mount_root)
+            return True
+        return False
+
     # --- Internal Packet Processing ---
 
     def _handle_sync_payload(self, msg: bytes) -> None:

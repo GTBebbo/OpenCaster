@@ -289,3 +289,30 @@ class TransferMountManager:
         # Return console to normal operating mode
         self.client.set_transfer_mode(0)
         time.sleep(0.5)
+
+    def upload_pad_audio(self, pad_idx: int, local_audio: Path) -> tuple[str, str]:
+        """
+        Mount eMMC storage, convert/copy audio file to pads/<slot_num>/<target_filename>,
+        unmount cleanly, and return (dev_path, safe_stem).
+        """
+        mp = self.enter_emmc_and_mount()
+        safe_stem = "".join(c if (c.isalnum() or c in "-_") else "_" for c in local_audio.stem).strip("_") or f"pad_{pad_idx + 1}"
+        target_filename = f"{safe_stem}.wav"
+        slot_num = pad_idx + 1
+        slot_dir = mp / "pads" / str(slot_num)
+        slot_dir.mkdir(parents=True, exist_ok=True)
+
+        for old in slot_dir.glob("*"):
+            if old.is_file():
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+
+        dst_wav = slot_dir / target_filename
+        prepare_wav_48k(local_audio, dst_wav)
+        self.unmount_and_exit()
+
+        dev_path = f"/Application/emmc-data/pads/{slot_num}/{target_filename}"
+        return dev_path, safe_stem
+

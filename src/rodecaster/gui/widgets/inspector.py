@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -497,52 +497,60 @@ class ContextualInspector(QWidget):
             pnode = None
             if pads_root:
                 for p in pads_root.children:
-                    if p.props.get("padIdx") == pad_idx:
+                    if int(p.props.get("padIdx", -1)) == pad_idx:
                         pnode = p
                         break
 
         if pnode:
-            pname = str(pnode.props.get("padName", f"Pad #{slot_in_bank + 1}"))
+            pname = str(pnode.props.get("padName") or f"Pad #{slot_in_bank + 1}")
             ptype = int(pnode.props.get("padType", 1))
             pcol = int(pnode.props.get("padColourIndex", 0))
             pmode = int(pnode.props.get("padPlayMode", 0))
             pgain = float(pnode.props.get("padGain", 0.0))
             ploop = bool(pnode.props.get("padLoop", False))
             preplay = bool(pnode.props.get("padReplay", True))
+        else:
+            pname = f"Pad #{slot_in_bank + 1}"
+            ptype = 1
+            pcol = slot_in_bank % 12
+            pmode = 0
+            pgain = 0.0
+            ploop = False
+            preplay = True
 
-            self.txt_pad_name.blockSignals(True)
-            self.txt_pad_name.setText(pname)
-            self.txt_pad_name.blockSignals(False)
+        self.txt_pad_name.blockSignals(True)
+        self.txt_pad_name.setText(pname)
+        self.txt_pad_name.blockSignals(False)
 
-            self.cmb_pad_type.blockSignals(True)
-            idx = self.cmb_pad_type.findData(ptype)
-            if idx >= 0:
-                self.cmb_pad_type.setCurrentIndex(idx)
-            self.cmb_pad_type.blockSignals(False)
+        self.cmb_pad_type.blockSignals(True)
+        idx = self.cmb_pad_type.findData(ptype)
+        if idx >= 0:
+            self.cmb_pad_type.setCurrentIndex(idx)
+        self.cmb_pad_type.blockSignals(False)
 
-            self.cmb_pad_color.set_color_index(pcol)
+        self.cmb_pad_color.set_color_index(pcol)
 
-            self.cmb_play_mode.blockSignals(True)
-            pidx = self.cmb_play_mode.findData(pmode)
-            if pidx >= 0:
-                self.cmb_play_mode.setCurrentIndex(pidx)
-            self.cmb_play_mode.blockSignals(False)
+        self.cmb_play_mode.blockSignals(True)
+        pidx = self.cmb_play_mode.findData(pmode)
+        if pidx >= 0:
+            self.cmb_play_mode.setCurrentIndex(pidx)
+        self.cmb_play_mode.blockSignals(False)
 
-            self.sld_gain.blockSignals(True)
-            self.sld_gain.setValue(int(round(pgain)))
-            self.lbl_gain_val.setText(f"{pgain:+.1f} dB")
-            self.sld_gain.blockSignals(False)
+        self.sld_gain.blockSignals(True)
+        self.sld_gain.setValue(int(round(pgain)))
+        self.lbl_gain_val.setText(f"{pgain:+.1f} dB")
+        self.sld_gain.blockSignals(False)
 
-            self.chk_loop.blockSignals(True)
-            self.chk_loop.setChecked(ploop)
-            self.chk_loop.blockSignals(False)
+        self.chk_loop.blockSignals(True)
+        self.chk_loop.setChecked(ploop)
+        self.chk_loop.blockSignals(False)
 
-            self.chk_replay.blockSignals(True)
-            self.chk_replay.setChecked(preplay)
-            self.chk_replay.blockSignals(False)
+        self.chk_replay.blockSignals(True)
+        self.chk_replay.setChecked(preplay)
+        self.chk_replay.blockSignals(False)
 
-            self.btn_fx.setVisible(ptype == 2)
-            self.btn_upload.setVisible(ptype == 1)
+        self.btn_fx.setVisible(ptype == 2)
+        self.btn_upload.setVisible(ptype == 1)
 
     # --- Channel Handlers ---
 
@@ -604,7 +612,7 @@ class ContextualInspector(QWidget):
             if not pads_root:
                 return None
             for pos, p in enumerate(pads_root.children):
-                if p.props.get("padIdx") == self.current_pad_idx:
+                if int(p.props.get("padIdx", -1)) == self.current_pad_idx:
                     return pads_path + [pos]
         return None
 
@@ -612,6 +620,8 @@ class ContextualInspector(QWidget):
         path = self._get_current_pad_path()
         if path:
             self.client.set_property(path, "padName", text, type_tag=VarType.STRING)
+        elif self.current_pad_idx is not None and text.strip():
+            self.client.add_pad_node(self.current_pad_idx, text)
 
     def _on_pad_type_changed(self, index: int) -> None:
         ptype = self.cmb_pad_type.currentData()
@@ -664,19 +674,36 @@ class ContextualInspector(QWidget):
             return
 
         pad_idx = self.current_pad_idx
-        pad_name = Path(fpath).stem
+        local_path = Path(fpath)
 
         def _worker() -> None:
             try:
-                dest_file = self.mount_mgr.upload_pad_audio(pad_idx, Path(fpath))
+                dest_file, safe_stem = self.mount_mgr.upload_pad_audio(pad_idx, local_path)
                 path = self._get_current_pad_path()
                 if path:
                     self.client.set_property(path, "padFilePath", dest_file, type_tag=VarType.STRING)
-                    self.client.set_property(path, "padName", pad_name, type_tag=VarType.STRING)
+                    self.client.set_property(path, "padName", safe_stem, type_tag=VarType.STRING)
+                    self.client.set_property(path, "padType", 1, type_tag=VarType.INT32)
+                else:
+                    self.client.add_pad_node(pad_idx, safe_stem, dest_file, pad_type=1)
+
+                QTimer.singleShot(0, lambda: self._on_upload_success(pad_idx, safe_stem))
             except Exception as exc:
-                QMessageBox.critical(self, "Upload Error", f"Failed to upload audio:\n{exc}")
+                err = str(exc)
+                QTimer.singleShot(0, lambda: QMessageBox.critical(self, "Upload Error", f"Failed to upload audio:\n{err}"))
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_upload_success(self, pad_idx: int, safe_stem: str) -> None:
+        if self.current_pad_idx == pad_idx:
+            self.txt_pad_name.blockSignals(True)
+            self.txt_pad_name.setText(safe_stem)
+            self.txt_pad_name.blockSignals(False)
+        QMessageBox.information(
+            self,
+            "Upload Complete",
+            f"Successfully uploaded audio to SMART Pad #{pad_idx + 1}!\nName set to: {safe_stem}",
+        )
 
     def _on_open_fx_editor(self) -> None:
         if self.current_pad_idx is None:
