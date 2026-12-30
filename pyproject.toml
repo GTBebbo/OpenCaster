@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rodecaster"
+version = "1.0.0"
+description = "Professional Linux Companion App for RØDECaster Duo & Pro II"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [
+    { name = "RodeCasterLinux Contributors" }
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Multimedia :: Sound/Audio :: Mixers",
+]
+requires-python = ">=3.9"
+dependencies = [
+    "hid>=1.0.6",
+    "PySide6>=6.4.0",
+]
+
+[project.scripts]
+rodecaster = "rodecaster.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

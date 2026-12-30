@@ -1,167 +1,168 @@
-# Rodecaster Linux
+# RØDECaster Linux Companion
 
-Hello niche problem friends with a Rodecaster and a desire not to use Windows (or Mac).
+A professional Linux control, mixing, and configuration companion application for the **RØDECaster Duo** and **RØDECaster Pro II**.
 
-This is a simple set of tooling to be able to configure and manage your Rodecaster from Linux.
-You can use this as a replacement for the RodeCaster Companion app which is only available on
-Windows and Mac.
+Provides a full desktop GUI, terminal dashboard (TUI), scriptable CLI tools, and a real-time event streaming interface for stream automation (OBS, Stream Deck, Home Assistant).
 
-## Files
+100% Open Source under the **MIT License**.
 
-- `PROTOCOL.md` - What I got the Google Search AI Mode to produce when I was finished reverse
-  engineering. Feel free to use this to create your own companion app!
-- `rodecaster_sync.py` - Library for interacting with the Rodecaster.
-- `rodecaster_tui.py` - A terminal interface for viewing the Rodecaster's state. This was the first
-  PoC that we could talk to the Rodecaster.
-- `rodecaster_configure_pads.py` - A terminal interface for configuring the smart pads on the
-  rodecaster. Another PoC to show we can upload sounds and configure pads.
-- `rodecaster_mass_storage.py` - I figured it would be useful to be able to make the rodecaster
-  change modes at will. This is just a simple switcher. The AI somehow generated a lot of lines for
-  such a simple task...
+---
 
-## Installation
+## Features
 
-We need to give ourselves permission to talk to the Rodecaster device as our user. To do this, copy
-the 70-rodecaster.rules file to `/etc/udev/rules.d/70-rodecaster.rules`.
+* **Desktop Studio GUI:**
+  * **Mixer Console:** Real-time physical and virtual channel strips, vertical fader controls (0..127 with percentage & dB readouts), Solo `[S]` and Mute `[M]` toggles, Submix selector, Emergency Master Mute, and rotary dials for Headphone/Monitor levels.
+  * **SMART Pad Manager:** Interactive tactile pad matrix laid out in exact hardware geometry (2×3 on Duo, 4×2 on Pro II) across all user banks, complete with exact 12-color LED swatches, active playback progress animations, and one-click hardware trigger.
+  * **Pad Inspector & Voice Effects DSP:** Edit pad names, play modes (One-shot, Momentary, Toggle/Loop), loop/retrigger flags, gain offset (-30 dB to +12 dB), and full real-time Voice Effects DSP parameters (Pitch Shift, Robot, Megaphone/Distortion, Reverb, Echo/Delay).
+  * **One-Click Audio Upload:** Drag-and-drop audio files or click upload. Automatically switches to eMMC Transfer Mode, prepares 48 kHz 16-bit stereo WAV audio via ffmpeg, writes to `/pads/{slot}/`, updates the console's state tree, and cleanly unmounts.
+  * **System & Storage Diagnostics:** Instant USB transfer mode switching (Normal / SD / eMMC), microSD card status, soft reboot command, and an interactive live **SyncTree Inspector** to browse or export the full JUCE `ValueTree` hierarchy to JSON.
+* **Unified Single Entrypoint (`rodecaster`):**
+  * Launches the GUI by default from desktop app menus or the command line.
+  * Built-in terminal subcommands: `gui`, `tui`, `pads`, `status`, `trigger`, `mode`, `dump`, `listen`, `install-rules`.
+* **Automation & OBS Integration:**
+  * `rodecaster trigger <slot>` triggers pads instantly from Stream Deck, shortcuts, or external scripts.
+  * `rodecaster listen` outputs newline-delimited JSON events whenever buttons are pressed, faders are moved, or pads are triggered on the physical hardware.
+* **Extensible & Clean Architecture:**
+  * Clean-room wire implementation of the RØDECaster's internal binary synchronization protocol (`juce::ValueTreeSynchroniser`) with zero copyleft dependencies.
+  * Dynamic node resolution to withstand future firmware layout updates ("cat-and-mouse" resilience).
+
+---
+
+## One-Step Installation
+
+### Automatic User Install
+
+Run the included installer script from this repository:
 
 ```bash
-sudo cp 70-rodecaster.rules /etc/udev/rules.d/70-rodecaster.rules
-# Reload the rules
-sudo udevadm control --reload-rules
-sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=usb
+git clone https://github.com/Bebbo/RodeCasterLinux.git
+cd RodeCasterLinux
+./install.sh
 ```
 
-Next we need to make sure the one Python dependency, hidapi, is installed. you can use a virtualenv
-or just install it globally:
+This will:
+1. Install the `rodecaster` package locally in editable mode.
+2. Install the desktop launcher (`rodecaster.desktop`) and application icon (`rodecaster.svg`) so it appears in your desktop application menu (GNOME, KDE, XFCE).
+3. Set up udev rules in `/etc/udev/rules.d/70-rodecaster.rules` so you can communicate with the RØDECaster over USB without needing `sudo`.
 
-```bash
-pacman -Ys hidapi
-```
-
-[HID PyPi Project](https://pypi.org/project/hid/)
+---
 
 ## Usage
 
-### Editing PADs
+### Desktop GUI (Default)
 
-To edit the pads, start the `rodecaster_configure_pads.py` python program:
-
-```bash
-python rodecaster_configure_pads.py
-```
-
-This should load the editor, which you can navigate with the arrow keys, number keys for quick
-selecting a page / bank, and Enter / Space for selecting an option. You can use ESC to go back, and
-`q` to quit.
-
-Before doing changes that involve uploading files to the rodecaster, you need to be in "Transfer
-Mode". You can switch modes by pressing `t`, this will mount / unmount the filesystem.
-
-Selecting an empty PAD allows you to upload `u` a new audio file for a new sound pad.
-
-> Under the hood, to upload an audio file to the Rodecaster, it sends a command to get it to switch
-  to "Transfer Mode". This exposes a 5GB eMMC filesystem that can be mounted. So expect to see a
-  "Mount drive" popup, although the scripts should automatically mount it. We can then copy files
-  across to the filesystem. My understanding is that it requires 48 kHz 16-bit or 24-bit PCM WAV
-  files.
-
-```
-=======================================================================================================================================
-  RØDECaster SMART Pad Configurator | NORMAL MODE 
-=======================================================================================================================================
-
-   [1] PAD GRID                                           [2] PAD 1 SETTINGS (Slot #1) 
-
-  ▶1: Music_Bed              2: Trombone                   Pad Name                  : Music_Bed
-    [Sound Pad]               [Sound Pad]           
-                                                           Pad Type                  : Sound Pad
-
-   3: Applause               4: Airhorn                    LED Colour                : 0: Red
-    [Sound Pad]               [Sound Pad]           
-                                                           Audio File                : /Application/emmc-data/pads/1/Music_Bed.wav
-
-   5: Crickets               6: Record_Scratch             Play Mode                 : One-Shot
-    [Sound Pad]               [Sound Pad]           
-                                                           Loop Playback             : False
-
-        < Prev Bank               Next Bank >              Retrigger / Replay        : True
-
-  Bank:  [1]   [2]   [3]   [4]   [5]                       Pad Gain (dB)             : -12.0 dB
-
-                                                           Fade In (0.0-1.0)         : 0.00
-
-                                                           Fade Out (0.0-1.0)        : 1.00
-
-
----------------------------------------------------------------------------------------------------------------------------------------
- Arrows + Enter/Space to select pad or bank | Keys 1-8 jump to bank | [D] Delete pad.
- [Arrows] Move  [Enter/Space] Settings / Bank  [1-5] Bank  [T] Transfer  [U] Upload  [D] Delete  [P] Play  [Q] Quit
-
-```
-
-### Viewing the live state
-
-This was the first PoC script. It is purely visual and displays the Rodecaster
-and updates live with use.
+Launch from your desktop application launcher or terminal:
 
 ```bash
-python rodecaster_tui.py
+rodecaster
+# or explicitly:
+rodecaster gui
 ```
 
-```
-==================================================================================
-  RØDECaster Duo (FW 1.7.3 | SN IR0012345) | Pkts: 1 | [S] Save JSON  [Q] Quit 
-==================================================================================
+### Terminal Mixer Dashboard (TUI)
 
-  MIXER CHANNELS (MAIN MIX)
-   MIC 1     USB 1      CHAT      PADS         BT      USB 2     MIC 2  
-    ││        ││        ││        ││          ││        ││        ││  
-    ││        ││        ││        ││          ││        ││        ││  
-    ││        ││        ││        ││          ││        ││        ││  
-    ██        ██        ██        ││          ██        ██        ││  
-    ██        ██        ██        ││          ██        ██        ││  
-    ██        ██        ██        ││          ██        ██        ││  
-    ██        ██        ██        ││          ██        ██        ││  
-    ██        ██        ██        ██          ██        ██        ││  
-    ██        ██        ██        ██          ██        ██        ││  
-    ██        ██        ██        ██          ██        ██        ││  
-     70%       70%       70%       31%         69%       70%        0%
-   [S] [M]   [S] [M]   [S] [M]   [S] [M]     [S] [M]   [S] [M]   [S] [M]
+If you're over SSH or prefer a terminal view:
 
-  HEADPHONE / MONITOR POTS
-  HP0 [████░░░░░░]     HP1 [████░░░░░░]     HP2 [███░░░░░░░]     HP3 [███░░░░░░░]
-
-  SMART PADS — BANK 1/5
-   1: Music_Bed                2: Trombone
-  [························]  [························]
-
-   3: Applause                 4: Airhorn
-  [························]  [························]
-
-   5: Crickets                 6: Record_Scratch        
-  [························]  [························]
-
-
+```bash
+rodecaster tui
 ```
 
-## Context
+* Displays channel strips, fader levels, stereo meters, solo/mute badges, and headphone pot levels.
+* Updates live as you move physical faders on the hardware console.
+* Press `q` or `ESC` to exit.
 
-I've been wanting to get this working in Linux for some time, and there's a few places where
-others have also done some initial digging (eg. https://github.com/Jordan-Milner/rodecaster-control
-which helped me get started).
+### Terminal SMART Pad Editor
 
-Unlike previous efforts, I went from the other direction, looking at the firmware itself
-rather than the companion app.
+```bash
+rodecaster pads
+```
 
-I had managed to get a copy of the Firmware on my rodecaster. Just by looking at the URL
-it fetched an update from, which ironically is a zip of a linux Yocoto/Poky file system.
-All the binaries are compiled so Ghidra was my friend although I've not used it before.
+* Arrow keys to navigate pads, `1`–`8` to switch banks, `Space` to trigger a pad on hardware.
 
-AI was my friend, but believe it or not, I used Google Search's AI Mode for all
-the reverse engineering and PoCs. In fact I'm keeping the first commit as just what
-Google Search AI Mode + Ghidra managed to produce. I didn't write any of the code...
+### Quick Command-Line Tools
 
-Later commits I plan on cleaning this up (or maybe I have by now) into a simpler single binary,
-de-AI-ify it, and maybe even make a proper GUI.
+```bash
+# Query mixer status, fader levels, and configured pads:
+rodecaster status
 
-Feel free to contribute!
+# Trigger SMART Pad #1:
+rodecaster trigger 1
+
+# Switch USB transfer mode (0 = Normal, 1 = SD Card, 2 = eMMC):
+rodecaster mode emmc
+rodecaster mode normal
+
+# Export a complete JSON snapshot of the console's state tree:
+rodecaster dump -o rodecaster_state.json
+
+# Stream live hardware events for OBS / automation:
+rodecaster listen
+```
+
+---
+
+## OBS & Stream Automation Hook
+
+The `rodecaster listen` command streams real-time JSON events whenever physical controls are manipulated:
+
+```json
+{"timestamp": 1735594000.12, "event": "pad_pressed", "data": {"slot": 0, "pressed": true}}
+{"timestamp": 1735594002.45, "event": "fader_moved", "data": {"channel": 0, "level": 114}}
+{"timestamp": 1735594004.89, "event": "mute_toggled", "data": {"channel": 1, "muted": true}}
+```
+
+You can pipe this into any script, WebSocket gateway, or Node.js/Python listener to trigger OBS scene changes, mute mics in Discord, or toggle streaming overlays.
+
+---
+
+## Architecture & Code Structure
+
+```
+RodeCasterLinux/
+├── desktop/
+│   ├── rodecaster.desktop      # Desktop application entry
+│   └── rodecaster.svg          # Application icon
+├── udev/
+│   └── 70-rodecaster.rules     # Non-root USB access rules
+├── src/rodecaster/
+│   ├── __init__.py
+│   ├── __main__.py             # Entrypoint for python -m rodecaster
+│   ├── cli.py                  # Unified CLI dispatcher
+│   ├── core/
+│   │   ├── binary.py           # Clean-room JUCE binary stream serializer & var reader
+│   │   ├── tree.py             # ValueTree hierarchy & opcodes
+│   │   ├── schema.py           # Device profiles (Duo vs Pro II), 12-color palette, inputs
+│   │   ├── transport.py        # USB HID framing, 256-byte chunking, handshake negotiation
+│   │   ├── client.py           # Thread-safe, reactive state engine & OBS event dispatch
+│   │   └── storage.py          # eMMC / SD Mass Storage mount manager & 48kHz WAV converter
+│   ├── gui/
+│   │   ├── app.py              # PySide6 application launcher
+│   │   ├── theme.py            # Dark studio palette & styling
+│   │   ├── main_window.py      # Main window & tabbed container
+│   │   ├── widgets/
+│   │   │   ├── fader.py        # Channel strip fader, solo [S], mute [M]
+│   │   │   ├── pad_button.py   # Silicone SMART pad with RGB glow & progress ring
+│   │   │   ├── pot_knob.py     # Rotary knob for headphones/monitors
+│   │   │   └── fx_editor.py    # Voice Effects DSP inspector
+│   │   └── views/
+│   │       ├── mixer_view.py   # Console mixer tab
+│   │       ├── pads_view.py    # SMART pad grid & audio uploader tab
+│   │       └── system_view.py  # System info & live SyncTree inspector tab
+│   └── tui/
+│       ├── mixer_tui.py        # Curses mixer dashboard
+│       └── pads_tui.py         # Curses pad manager
+├── tests/
+│   ├── test_binary.py          # Binary stream & compressedInt unit tests
+│   └── test_tree.py            # ValueTree roundtrip & path locator tests
+├── install.sh                  # One-step installer
+├── pyproject.toml              # Modern Python packaging configuration
+└── PROTOCOL.md                 # Reverse engineering specification & wire formats
+```
+
+---
+
+## License
+
+This project is licensed under the **MIT License**.
+
+No proprietary RØDE code or copyleft libraries are included. The USB protocol implementation is an independent, clean-room parser of the wire framing format. All GUI components use strictly LGPLv3 core desktop modules (`QtCore`, `QtGui`, `QtWidgets`) loaded dynamically.

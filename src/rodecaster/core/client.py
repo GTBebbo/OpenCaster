@@ -1,0 +1,568 @@
+"""
+RØDECaster Linux Companion - Core Client & High-Level State Controller.
+Thread-safe client exposing high-level mixer controls, SMART pad management,
+bidirectional hardware event subscriptions (for OBS / stream integration),
+and automatic reconnection.
+MIT License.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from rodecaster.core.binary import JuceBinaryReader, JuceBinaryWriter, VarType
+from rodecaster.core.schema import (
+    DeviceProfile,
+    PathResolver,
+    get_profile,
+)
+from rodecaster.core.transport import HidTransport
+from rodecaster.core.tree import SyncOpcode, ValueTree
+
+
+class RodecasterClient:
+    """
+    High-level, thread-safe interface to the RØDECaster Duo / Pro II.
+    Maintains a live in-memory ValueTree synchronized with console hardware.
+    """
+
+    def __init__(self, transport: Optional[HidTransport] = None) -> None:
+        self.transport = transport or HidTransport()
+        self.root: Optional[ValueTree] = None
+        self.lock = threading.RLock()
+
+        # Callbacks & observers
+        self._on_tree_ready: list[Callable[[ValueTree], None]] = []
+        self._on_property_changed: list[Callable[[list[int], str, Any], None]] = []
+        self._on_tree_modified: list[Callable[[SyncOpcode, list[int]], None]] = []
+        self._on_disconnect: list[Callable[[], None]] = []
+
+        # High-level hardware event hooks (for OBS / external automation)
+        self._hardware_event_listeners: list[Callable[[str, dict[str, Any]], None]] = []
+
+        self.last_system_reply: Optional[bytes] = None
+
+    @property
+    def is_connected(self) -> bool:
+        return self.transport.is_connected and self.root is not None
+
+    @property
+    def profile(self) -> DeviceProfile:
+        with self.lock:
+            board_type = 1
+            if self.root:
+                sys_node = self.get_system_node()
+                if sys_node:
+                    board_type = int(sys_node.props.get("boardType", 1))
+            return get_profile(board_type)
+
+    def connect(self, timeout: float = 6.0) -> None:
+        """Connect to console and block until initial SyncTree fullSync arrives."""
+        self.transport.open(
+            on_sync_message=self._handle_sync_payload,
+            on_system_reply=self._handle_system_reply,
+            on_disconnect=self._handle_disconnect,
+        )
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self.lock:
+                if self.root is not None:
+                    return
+            time.sleep(0.02)
+
+        raise TimeoutError("Timed out waiting for initial ValueTree synchronization from RØDECaster.")
+
+    def close(self) -> None:
+        """Disconnect and release USB handles."""
+        self.transport.close()
+        with self.lock:
+            self.root = None
+
+    # --- Event Subscriptions ---
+
+    def on_tree_ready(self, callback: Callable[[ValueTree], None]) -> None:
+        """Registered callback fires once initial fullSync tree is populated."""
+        self._on_tree_ready.append(callback)
+
+    def on_property_changed(self, callback: Callable[[list[int], str, Any], None]) -> None:
+        """Registered callback fires whenever any property in the tree changes."""
+        self._on_property_changed.append(callback)
+
+    def on_tree_modified(self, callback: Callable[[SyncOpcode, list[int]], None]) -> None:
+        """Registered callback fires on any tree opcode (property, child add/remove)."""
+        self._on_tree_modified.append(callback)
+
+    def on_disconnect(self, callback: Callable[[], None]) -> None:
+        """Registered callback fires if the USB connection drops."""
+        self._on_disconnect.append(callback)
+
+    def subscribe_hardware_events(self, callback: Callable[[str, dict[str, Any]], None]) -> None:
+        """
+        Subscribe to high-level hardware events (pad presses, fader movements, mute/solo toggles).
+        Designed for external automation (OBS, Stream Deck, Home Assistant).
+        Event signatures:
+          - "pad_pressed": {"slot": int, "pressed": bool}
+          - "fader_moved": {"channel": int, "level": int}
+          - "mute_toggled": {"channel": int, "muted": bool}
+          - "solo_toggled": {"channel": int, "soloed": bool}
+          - "emergency_mute": {"active": bool}
+        """
+        self._hardware_event_listeners.append(callback)
+
+    def _dispatch_hardware_event(self, event_type: str, data: dict[str, Any]) -> None:
+        for listener in self._hardware_event_listeners:
+            try:
+                listener(event_type, data)
+            except Exception:
+                pass
+
+    # --- System Information Helpers ---
+
+    def get_system_node(self) -> Optional[ValueTree]:
+        with self.lock:
+            if not self.root:
+                return None
+            path = PathResolver.resolve_path(self.root, "SYSTEM")
+            return self.root.resolve_path(path) if path else None
+
+    @property
+    def system_name(self) -> str:
+        node = self.get_system_node()
+        return (node.props.get("systemName") if node else None) or self.profile.model_name
+
+    @property
+    def firmware_version(self) -> str:
+        node = self.get_system_node()
+        return (node.props.get("systemFirmwareVersion") if node else None) or "Unknown"
+
+    @property
+    def serial_number(self) -> str:
+        node = self.get_system_node()
+        return (node.props.get("systemSerialNumber") if node else None) or "Unknown"
+
+    @property
+    def transfer_mode(self) -> int:
+        node = self.get_system_node()
+        return int(node.props.get("transferModeType", 0)) if node else 0
+
+    # --- Low-Level ValueTree Mutation ---
+
+    def set_property(
+        self,
+        path: list[int],
+        prop_name: str,
+        value: Any,
+        type_tag: Optional[int] = None,
+    ) -> None:
+        """
+        Update a property locally and transmit Opcode 0x01 (propertyChanged) to hardware.
+        """
+        writer = JuceBinaryWriter()
+        writer.write_byte(SyncOpcode.PROPERTY_CHANGED)
+        writer.write_compressed_int(len(path))
+        for idx in path:
+            writer.write_compressed_int(idx)
+        writer.write_cstring(prop_name)
+
+        with self.lock:
+            if self.root:
+                node = self.root.resolve_path(path)
+                if node:
+                    if type_tag is None:
+                        type_tag = node.prop_types.get(prop_name)
+                    node.props[prop_name] = value
+                    if type_tag is not None:
+                        node.prop_types[prop_name] = type_tag
+
+        writer.write_var(value, type_tag)
+        self.transport.send_sync_payload(writer.to_bytes())
+
+    # --- High-Level Mixer Controls ---
+
+    def set_channel_fader(self, channel_idx: int, level: int) -> None:
+        """Set physical or virtual fader level (0..127)."""
+        clamped = max(0, min(127, int(level)))
+        path = [0, channel_idx]
+        self.set_property(path, "faderLevel", clamped, type_tag=VarType.INT32)
+
+    def set_channel_mute(self, channel_child_idx: int, muted: bool) -> None:
+        """Toggle channel mute state."""
+        channel_path = [channel_child_idx]
+        self.set_property(channel_path, "channelOutputMute", bool(muted), type_tag=VarType.BOOL_TRUE if muted else VarType.BOOL_FALSE)
+
+    def set_channel_solo(self, channel_child_idx: int, soloed: bool) -> None:
+        """Toggle channel cue/solo state."""
+        channel_path = [channel_child_idx]
+        self.set_property(channel_path, "channelCueEnable", bool(soloed), type_tag=VarType.BOOL_TRUE if soloed else VarType.BOOL_FALSE)
+
+    def set_emergency_mute(self, active: bool) -> None:
+        """Toggle emergency master mute."""
+        with self.lock:
+            if not self.root:
+                return
+            path = PathResolver.resolve_path(self.root, "EMERGENCYMUTE") or [1]
+        self.set_property(path, "emergencyMuteActive", bool(active), type_tag=VarType.BOOL_TRUE if active else VarType.BOOL_FALSE)
+
+    def set_selected_bank(self, bank_idx: int) -> None:
+        """Change active SMART pad bank displayed on console touchscreen."""
+        with self.lock:
+            if not self.root:
+                return
+            path = PathResolver.resolve_path(self.root, "GUI") or [7]
+        self.set_property(path, "selectedBank", int(bank_idx), type_tag=VarType.INT32)
+
+    def set_transfer_mode(self, mode: int) -> None:
+        """Set USB Transfer Mode: 0=Normal, 1=SD Card, 2=eMMC."""
+        with self.lock:
+            if not self.root:
+                return
+            path = PathResolver.resolve_path(self.root, "SYSTEM") or [15]
+        self.set_property(path, "transferModeType", int(mode), type_tag=VarType.INT32)
+
+    # --- High-Level SMART Pad Controls ---
+
+    def trigger_pad_button(self, slot_idx: int) -> bool:
+        """
+        Trigger hardware SMART pad playback by pulsing padButtonPressed = True -> False (60ms)
+        on the corresponding PADBUTTON child under PHYSICALINTERFACE.
+        """
+        with self.lock:
+            if self.root is None:
+                return False
+            phys_path = PathResolver.resolve_path(self.root, "PHYSICALINTERFACE") or [0]
+            phys = self.root.resolve_path(phys_path)
+            if phys is None:
+                return False
+
+            pad_btn_indices = [i for i, c in enumerate(phys.children) if c.type_name == "PADBUTTON"]
+            if slot_idx < 0 or slot_idx >= len(pad_btn_indices):
+                return False
+            btn_path = phys_path + [pad_btn_indices[slot_idx]]
+
+        self.set_property(btn_path, "padButtonPressed", True, type_tag=VarType.BOOL_TRUE)
+
+        def _release() -> None:
+            time.sleep(0.06)
+            try:
+                self.set_property(btn_path, "padButtonPressed", False, type_tag=VarType.BOOL_FALSE)
+            except Exception:
+                pass
+
+        threading.Thread(target=_release, daemon=True, name="pad-btn-pulse").start()
+        return True
+
+    def ensure_pad_effect_node(self, pad_idx: int) -> Optional[int]:
+        """
+        Ensure an EFFECTS_PARAMETERS node exists under PADEFFECTS for this padIdx.
+        Returns the child index under PADEFFECTS.
+        """
+        with self.lock:
+            if self.root is None:
+                return None
+            fx_path = PathResolver.resolve_path(self.root, "PADEFFECTS") or [669]
+            fx_root = self.root.resolve_path(fx_path)
+            if fx_root is None:
+                return None
+
+            for pos, node in enumerate(fx_root.children):
+                if int(node.props.get("padIdx", node.props.get("effectsIdx", -1))) == pad_idx:
+                    return pos
+
+            insert_idx = len(fx_root.children)
+            fx_node = ValueTree(
+                type_name="EFFECTS_PARAMETERS",
+                props={
+                    "effectsIdx": pad_idx,
+                    "padIdx": pad_idx,
+                    "reverbOn": False,
+                    "reverbMix": 0.3,
+                    "reverbLowCut": 120.0,
+                    "reverbHighCut": 8000.0,
+                    "reverbModel": 0,
+                    "echoOn": False,
+                    "echoLowCut": 150.0,
+                    "echoHighCut": 6000.0,
+                    "echoDelay": 0.25,
+                    "echoMix": 0.3,
+                    "echoDecay": 0.4,
+                    "pitchShiftOn": True,
+                    "pitchShiftSemitones": 0.0,
+                    "distortionOn": False,
+                    "distortionIntensity": 0.3,
+                    "robotOn": False,
+                    "robotMix": 0.5,
+                    "robotLevel": 0.5,
+                    "voiceDisguiseOn": False,
+                },
+                prop_types={
+                    "effectsIdx": VarType.INT32,
+                    "padIdx": VarType.INT32,
+                    "reverbOn": VarType.BOOL_FALSE,
+                    "reverbMix": VarType.FLOAT64,
+                    "reverbLowCut": VarType.FLOAT64,
+                    "reverbHighCut": VarType.FLOAT64,
+                    "reverbModel": VarType.INT32,
+                    "echoOn": VarType.BOOL_FALSE,
+                    "echoLowCut": VarType.FLOAT64,
+                    "echoHighCut": VarType.FLOAT64,
+                    "echoDelay": VarType.FLOAT64,
+                    "echoMix": VarType.FLOAT64,
+                    "echoDecay": VarType.FLOAT64,
+                    "pitchShiftOn": VarType.BOOL_TRUE,
+                    "pitchShiftSemitones": VarType.FLOAT64,
+                    "distortionOn": VarType.BOOL_FALSE,
+                    "distortionIntensity": VarType.FLOAT64,
+                    "robotOn": VarType.BOOL_FALSE,
+                    "robotMix": VarType.FLOAT64,
+                    "robotLevel": VarType.FLOAT64,
+                    "voiceDisguiseOn": VarType.BOOL_FALSE,
+                },
+            )
+            fx_root.children.insert(insert_idx, fx_node)
+
+            writer = JuceBinaryWriter()
+            writer.write_byte(SyncOpcode.CHILD_ADDED)
+            writer.write_compressed_int(len(fx_path))
+            for p in fx_path:
+                writer.write_compressed_int(p)
+            writer.write_compressed_int(insert_idx)
+            fx_node.write_to(writer)
+
+        self.transport.send_sync_payload(writer.to_bytes())
+        return insert_idx
+
+    def add_pad_node(
+        self,
+        pad_idx: int,
+        name: str,
+        file_path: str = "",
+        pad_type: int = 1,
+    ) -> int:
+        """Create and register a new SMART Pad node in SyncTree (Opcode 0x03)."""
+        with self.lock:
+            assert self.root is not None
+            pads_path = PathResolver.resolve_path(self.root, "SOUNDPADS") or [666]
+            pads_root = self.root.resolve_path(pads_path)
+            assert pads_root is not None
+            insert_idx = len(pads_root.children)
+
+            new_node = ValueTree(
+                type_name="PAD",
+                props={
+                    "padColourIndex": pad_idx % 12,
+                    "padActive": False,
+                    "padLoop": False,
+                    "padReplay": True,
+                    "padType": pad_type,
+                    "padName": name,
+                    "padProgress": 0.0,
+                    "padFilePath": file_path,
+                    "padPlayMode": 0,
+                    "padEnvStart": 0.0,
+                    "padEnvFadeIn": 0.0,
+                    "padEnvFadeOut": 1.0,
+                    "padEnvStop": 1.0,
+                    "padMixerMode": 0,
+                    "padMixerTriggerMode": 0,
+                    "padGain": 0.0,
+                    "padIdx": pad_idx,
+                },
+                prop_types={
+                    "padColourIndex": VarType.INT32,
+                    "padActive": VarType.BOOL_FALSE,
+                    "padLoop": VarType.BOOL_FALSE,
+                    "padReplay": VarType.BOOL_TRUE,
+                    "padType": VarType.INT32,
+                    "padName": VarType.STRING,
+                    "padProgress": VarType.FLOAT64,
+                    "padFilePath": VarType.STRING,
+                    "padPlayMode": VarType.INT32,
+                    "padEnvStart": VarType.FLOAT64,
+                    "padEnvFadeIn": VarType.FLOAT64,
+                    "padEnvFadeOut": VarType.FLOAT64,
+                    "padEnvStop": VarType.FLOAT64,
+                    "padMixerMode": VarType.INT32,
+                    "padMixerTriggerMode": VarType.INT32,
+                    "padGain": VarType.FLOAT64,
+                    "padIdx": VarType.INT32,
+                },
+            )
+            pads_root.children.insert(insert_idx, new_node)
+
+            writer = JuceBinaryWriter()
+            writer.write_byte(SyncOpcode.CHILD_ADDED)
+            writer.write_compressed_int(len(pads_path))
+            for p in pads_path:
+                writer.write_compressed_int(p)
+            writer.write_compressed_int(insert_idx)
+            new_node.write_to(writer)
+
+        self.transport.send_sync_payload(writer.to_bytes())
+        if pad_type == 2:
+            self.ensure_pad_effect_node(pad_idx)
+        return insert_idx
+
+    def delete_pad_node(
+        self,
+        pad_idx: int,
+        child_pos: int,
+        mount_root: Optional[Path] = None,
+    ) -> str:
+        """
+        Remove PAD child from SOUNDPADS (Opcode 0x04), remove accompanying voice effect
+        from PADEFFECTS if present, and delete pad audio folder on eMMC if mounted.
+        """
+        with self.lock:
+            assert self.root is not None
+            pads_path = PathResolver.resolve_path(self.root, "SOUNDPADS") or [666]
+            pads_root = self.root.resolve_path(pads_path)
+            assert pads_root is not None
+            if 0 <= child_pos < len(pads_root.children):
+                pads_root.children.pop(child_pos)
+
+            writer = JuceBinaryWriter()
+            writer.write_byte(SyncOpcode.CHILD_REMOVED)
+            writer.write_compressed_int(len(pads_path))
+            for p in pads_path:
+                writer.write_compressed_int(p)
+            writer.write_compressed_int(child_pos)
+
+        self.transport.send_sync_payload(writer.to_bytes())
+
+        # Clean matching voice effect node
+        with self.lock:
+            fx_path = PathResolver.resolve_path(self.root, "PADEFFECTS") or [669]
+            fx_root = self.root.resolve_path(fx_path)
+            if fx_root is not None:
+                for fx_pos, fx_node in enumerate(fx_root.children):
+                    if int(fx_node.props.get("padIdx", fx_node.props.get("effectsIdx", -1))) == pad_idx:
+                        fx_root.children.pop(fx_pos)
+                        fx_writer = JuceBinaryWriter()
+                        fx_writer.write_byte(SyncOpcode.CHILD_REMOVED)
+                        fx_writer.write_compressed_int(len(fx_path))
+                        for p in fx_path:
+                            fx_writer.write_compressed_int(p)
+                        fx_writer.write_compressed_int(fx_pos)
+                        self.transport.send_sync_payload(fx_writer.to_bytes())
+                        break
+
+        # Remove audio files on eMMC if filesystem is currently mounted
+        if mount_root is not None:
+            import shutil
+            import subprocess
+
+            slot_dir = mount_root / "pads" / str(pad_idx + 1)
+            if slot_dir.is_dir():
+                shutil.rmtree(slot_dir, ignore_errors=True)
+                subprocess.run(["sync"], check=False)
+                return f"Deleted Pad #{pad_idx + 1} and removed audio from eMMC."
+
+        return f"Deleted Pad #{pad_idx + 1} from SyncTree."
+
+    # --- Internal Packet Processing ---
+
+    def _handle_sync_payload(self, msg: bytes) -> None:
+        if not msg:
+            return
+        reader = JuceBinaryReader(msg)
+        opcode = reader.read_byte()
+        changed_path: list[int] = []
+
+        with self.lock:
+            if opcode == SyncOpcode.FULL_SYNC:
+                self.root = ValueTree.from_reader(reader)
+                for cb in self._on_tree_ready:
+                    try:
+                        cb(self.root)
+                    except Exception:
+                        pass
+                return
+
+            if self.root is None:
+                return
+
+            depth = reader.read_compressed_int()
+            changed_path = [reader.read_compressed_int() for _ in range(depth)]
+            target = self.root.resolve_path(changed_path)
+
+            if target is not None:
+                if opcode == SyncOpcode.PROPERTY_CHANGED:
+                    prop_name = reader.read_cstring()
+                    tag, val = reader.read_var()
+                    target.props[prop_name] = val
+                    target.prop_types[prop_name] = tag
+
+                    # Check for hardware interaction events
+                    self._check_hardware_event(changed_path, target, prop_name, val)
+
+                    for cb in self._on_property_changed:
+                        try:
+                            cb(changed_path, prop_name, val)
+                        except Exception:
+                            pass
+
+                elif opcode == SyncOpcode.CHILD_ADDED:
+                    insert_idx = reader.read_compressed_int()
+                    new_child = ValueTree.from_reader(reader)
+                    insert_idx = max(0, min(insert_idx, len(target.children)))
+                    target.children.insert(insert_idx, new_child)
+
+                elif opcode == SyncOpcode.CHILD_REMOVED:
+                    rem_idx = reader.read_compressed_int()
+                    if 0 <= rem_idx < len(target.children):
+                        target.children.pop(rem_idx)
+
+                elif opcode == SyncOpcode.CHILD_ORDER_CHANGED:
+                    old_idx = reader.read_compressed_int()
+                    new_idx = reader.read_compressed_int()
+                    if 0 <= old_idx < len(target.children) and 0 <= new_idx < len(target.children):
+                        item = target.children.pop(old_idx)
+                        target.children.insert(new_idx, item)
+
+                elif opcode == SyncOpcode.PROPERTY_REMOVED:
+                    prop_name = reader.read_cstring()
+                    target.props.pop(prop_name, None)
+                    target.prop_types.pop(prop_name, None)
+
+        for cb in self._on_tree_modified:
+            try:
+                cb(SyncOpcode(opcode), changed_path)
+            except Exception:
+                pass
+
+    def _check_hardware_event(self, path: list[int], target: ValueTree, prop_name: str, val: Any) -> None:
+        """Translate raw property updates into high-level events (for OBS/API)."""
+        if target.type_name == "PADBUTTON" and prop_name == "padButtonPressed":
+            # Slot is child index under PHYSICALINTERFACE
+            slot = path[-1] if path else 0
+            self._dispatch_hardware_event("pad_pressed", {"slot": slot, "pressed": bool(val)})
+
+        elif target.type_name == "FADER" and prop_name == "faderLevel":
+            ch = path[-1] if path else 0
+            self._dispatch_hardware_event("fader_moved", {"channel": ch, "level": int(val)})
+
+        elif target.type_name == "CHANNEL":
+            ch = path[-1] if path else 0
+            if prop_name == "channelOutputMute":
+                self._dispatch_hardware_event("mute_toggled", {"channel": ch, "muted": bool(val)})
+            elif prop_name == "channelCueEnable":
+                self._dispatch_hardware_event("solo_toggled", {"channel": ch, "soloed": bool(val)})
+
+        elif target.type_name == "EMERGENCYMUTE" and prop_name == "emergencyMuteActive":
+            self._dispatch_hardware_event("emergency_mute", {"active": bool(val)})
+
+    def _handle_system_reply(self, reply: bytes) -> None:
+        self.last_system_reply = reply
+
+    def _handle_disconnect(self) -> None:
+        with self.lock:
+            self.root = None
+        for cb in self._on_disconnect:
+            try:
+                cb()
+            except Exception:
+                pass
