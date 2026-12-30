@@ -3,9 +3,13 @@ RØDECaster Linux Companion - Unified Studio Main Window.
 Hardware-matched console interface:
 - Standard Desktop Menu Bar (File, Tools, Help)
 - Top Bar: Brand, Status Pill, Headphone Rotary Pots, and Vector Master Mute
-- Workspace Left: Physical & Virtual Channel Faders (colored by input source with Ear & Mute icons)
-- Workspace Right: Large SMART Pad Matrix (160x160) with 2-tier pagination and per-pad edit icons
-- Bottom: Contextual Editor Panel for the selected Fader or Pad
+- Left Column:
+    - Top: Mixer Console (Physical & Virtual Channel Faders)
+    - Bottom: Contextual Editor Panel (Single-column layout for selected Fader or Pad)
+- Right Column:
+    - Extends all the way to the bottom
+    - Top: Large SMART Pad Matrix (160x160 tactile silicone pads)
+    - Bottom: 2-tier Pagination Controls (< Prev, Next >, Bank numbers) directly underneath the pads
 MIT License - PySide6 LGPLv3 core only.
 """
 
@@ -30,6 +34,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -105,13 +110,14 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("RØDECaster Companion")
         self.resize(1260, 890)
-        self.setMinimumSize(1020, 720)
+        # Prevent window from being too short to display all pads (Point 2)
+        self.setMinimumSize(1120, 800)
         self.setStyleSheet(STUDIO_STYLESHEET)
 
         # State tracking
         self.current_bank = 0
         self.visible_banks = self.client.profile.max_user_banks
-        self.selected_strip_idx: Optional[int] = None
+        self.selected_strip_pos: Optional[int] = None
         self.selected_pad_idx: Optional[int] = None
 
         self.strips: list[ChannelStripWidget] = []
@@ -181,26 +187,23 @@ class MainWindow(QMainWindow):
         header = self._create_header_bar()
         main_layout.addWidget(header)
 
-        # 2. Main Studio Workspace Splitter (Left: Mixer, Right: Large SMART Pads)
+        # 2. Main Studio Workspace Splitter
+        # Left: Mixer Console (Top) + Edit Inspector (Bottom-Left)
+        # Right: Large SMART Pads Matrix extending all the way to the bottom
         studio_splitter = QSplitter(Qt.Orientation.Horizontal)
         studio_splitter.setStyleSheet("QSplitter::handle { background-color: #2A2E38; width: 2px; }")
 
-        # --- LEFT: MIXER CONSOLE ---
-        mixer_container = self._create_mixer_container()
-        studio_splitter.addWidget(mixer_container)
+        # --- LEFT COLUMN (Mixer on Top, Inspector on Bottom) ---
+        left_column = self._create_left_column()
+        studio_splitter.addWidget(left_column)
 
-        # --- RIGHT: LARGE SMART PADS ---
-        pads_container = self._create_pads_container()
-        studio_splitter.addWidget(pads_container)
+        # --- RIGHT COLUMN (SMART Pads extending all the way to bottom) ---
+        pads_column = self._create_pads_container()
+        studio_splitter.addWidget(pads_column)
 
-        studio_splitter.setStretchFactor(0, 5)
+        studio_splitter.setStretchFactor(0, 6)
         studio_splitter.setStretchFactor(1, 5)
         main_layout.addWidget(studio_splitter, 1)
-
-        # 3. Bottom Contextual Drawer / Inspector
-        self.inspector = ContextualInspector(self.client, self)
-        self.inspector.channel_color_changed.connect(self._on_channel_color_updated)
-        main_layout.addWidget(self.inspector)
 
         # Build dynamic widgets
         self._build_channel_strips()
@@ -234,13 +237,13 @@ class MainWindow(QMainWindow):
 
         h_layout.addStretch()
 
-        # Headphone & Monitor Pots (HP 1, HP 2) placed on the top right
+        # Headphone & Monitor Pots (HP 1, HP 2) placed on top right
         self.pots_layout = QHBoxLayout()
         self.pots_layout.setSpacing(10)
         self.pots_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         h_layout.addLayout(self.pots_layout)
 
-        # Separator between Pots and Master Mute
+        # Separator
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.VLine)
         sep.setStyleSheet(f"color: {BORDER_SUBTLE}; margin: 12px 4px;")
@@ -276,11 +279,19 @@ class MainWindow(QMainWindow):
 
         return header
 
-    def _create_mixer_container(self) -> QWidget:
+    def _create_left_column(self) -> QWidget:
+        """Left workspace column: Mixer on top, Contextual Inspector on bottom (Point 8)."""
         widget = QWidget()
         lay = QVBoxLayout(widget)
         lay.setContentsMargins(0, 0, 8, 0)
         lay.setSpacing(8)
+
+        # --- Top Half: Mixer Console ---
+        grp_mixer = QGroupBox("Mixer Console")
+        grp_mixer.setStyleSheet("QGroupBox { font-size: 12px; font-weight: 700; color: #A0A5B2; }")
+        lay_mixer = QVBoxLayout(grp_mixer)
+        lay_mixer.setContentsMargins(8, 8, 8, 8)
+        lay_mixer.setSpacing(6)
 
         # Submix Selector
         bar_submix = QHBoxLayout()
@@ -290,13 +301,32 @@ class MainWindow(QMainWindow):
 
         self.cmb_submix = QComboBox()
         self.cmb_submix.setFixedWidth(220)
+        self.cmb_submix.setStyleSheet(
+            f"""
+            QComboBox {{
+                background-color: {BG_INPUT};
+                color: {TEXT_PRIMARY};
+                border: 1px solid {BORDER_SUBTLE};
+                border-radius: 4px;
+                padding: 4px 8px;
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: {BG_PANEL};
+                color: {TEXT_PRIMARY};
+                border: 1px solid {ACCENT_CYAN};
+            }}
+            """
+        )
+        if self.cmb_submix.view() and self.cmb_submix.view().window():
+            self.cmb_submix.view().window().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+
         for mix_id, label in SUBMIX_OPTIONS:
             self.cmb_submix.addItem(label, mix_id)
         self.cmb_submix.currentIndexChanged.connect(self._on_submix_changed)
         bar_submix.addWidget(self.cmb_submix)
 
         bar_submix.addStretch()
-        lay.addLayout(bar_submix)
+        lay_mixer.addLayout(bar_submix)
 
         # Channel Strips Scroll Area
         scroll = QScrollArea()
@@ -311,16 +341,22 @@ class MainWindow(QMainWindow):
         self.strips_layout.setAlignment(Qt.AlignmentFlag.AlignLeft)
 
         scroll.setWidget(strips_widget)
-        lay.addWidget(scroll, 1)
+        lay_mixer.addWidget(scroll, 1)
+        lay.addWidget(grp_mixer, 1)
+
+        # --- Bottom Half: Contextual Inspector (Single-column layout) ---
+        self.inspector = ContextualInspector(self.client, self)
+        self.inspector.channel_color_changed.connect(self._on_channel_color_updated)
+        lay.addWidget(self.inspector)
 
         return widget
 
     def _create_pads_container(self) -> QWidget:
-        """Right workspace container dedicated exclusively to SMART Pads."""
+        """Right column: Large SMART Pads extending all the way to bottom (Points 1 & 8)."""
         widget = QWidget()
         lay = QVBoxLayout(widget)
         lay.setContentsMargins(8, 0, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(8)
 
         grp_pads = QGroupBox("SMART Pads Matrix")
         grp_pads.setStyleSheet("QGroupBox { font-size: 12px; font-weight: 700; color: #A0A5B2; }")
@@ -328,38 +364,49 @@ class MainWindow(QMainWindow):
         lay_pads.setContentsMargins(12, 10, 12, 10)
         lay_pads.setSpacing(10)
 
-        # --- 2-Tier Pagination Controls ---
+        # 1. Pad Grid (Pads on Top!)
+        grid_container = QWidget()
+        grid_container.setMinimumSize(340, 510)  # Prevent pads from squishing or overlapping (Point 2)
+        self.grid_layout = QGridLayout(grid_container)
+        self.grid_layout.setContentsMargins(0, 0, 0, 0)
+        self.grid_layout.setSpacing(12)
+        self.grid_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay_pads.addWidget(grid_container, 1)
+
+        # 2. Pagination Controls (Directly Underneath the Pads! - Point 1)
         pag_container = QFrame()
+        pag_container.setFixedHeight(72)
         pag_container.setStyleSheet(
-            f"background-color: {BG_PANEL}; border: 1px solid {BORDER_SUBTLE}; border-radius: 6px; padding: 6px 10px;"
+            f"background-color: {BG_PANEL}; border: 1px solid {BORDER_SUBTLE}; border-radius: 6px; padding: 4px 8px;"
         )
         pag_lay = QVBoxLayout(pag_container)
-        pag_lay.setSpacing(6)
+        pag_lay.setContentsMargins(6, 4, 6, 4)
+        pag_lay.setSpacing(4)
 
-        # Row 1: Clear < Prev and Next > buttons with Bank label in middle
+        # Row 1: < Prev, Bank Title, Next >
         row1 = QHBoxLayout()
-        row1.setSpacing(12)
+        row1.setSpacing(10)
 
         self.btn_prev_bank = QPushButton("< Prev")
-        self.btn_prev_bank.setFixedSize(100, 30)
-        self.btn_prev_bank.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        self.btn_prev_bank.setFixedSize(90, 26)
+        self.btn_prev_bank.setFont(QFont("Arial", 9, QFont.Weight.Bold))
         self.btn_prev_bank.clicked.connect(self._on_prev_bank)
         row1.addWidget(self.btn_prev_bank)
 
         self.lbl_bank_title = QLabel(f"Bank {self.current_bank + 1} of {self.visible_banks}")
         self.lbl_bank_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_bank_title.setStyleSheet("font-size: 12px; font-weight: 800; color: #FFFFFF;")
+        self.lbl_bank_title.setStyleSheet("font-size: 11px; font-weight: 800; color: #FFFFFF;")
         row1.addWidget(self.lbl_bank_title, 1)
 
         self.btn_next_bank = QPushButton("Next >")
-        self.btn_next_bank.setFixedSize(100, 30)
-        self.btn_next_bank.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        self.btn_next_bank.setFixedSize(90, 26)
+        self.btn_next_bank.setFont(QFont("Arial", 9, QFont.Weight.Bold))
         self.btn_next_bank.clicked.connect(self._on_next_bank)
         row1.addWidget(self.btn_next_bank)
 
         pag_lay.addLayout(row1)
 
-        # Row 2 (Underneath): Numerical list of bank numbers with current bank highlighted
+        # Row 2 (Underneath): Numerical Bank Buttons
         self.bank_btn_layout = QHBoxLayout()
         self.bank_btn_layout.setSpacing(6)
         self.bank_btn_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -369,21 +416,13 @@ class MainWindow(QMainWindow):
 
         lay_pads.addWidget(pag_container)
 
-        # Pad Grid (Large 160x160 square buttons)
-        grid_container = QWidget()
-        self.grid_layout = QGridLayout(grid_container)
-        self.grid_layout.setContentsMargins(0, 6, 0, 6)
-        self.grid_layout.setSpacing(12)
-        self.grid_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay_pads.addWidget(grid_container, 1)
-
         lay.addWidget(grp_pads, 1)
         return widget
 
     # --- Build UI Components ---
 
     def _build_channel_strips(self) -> None:
-        """Create channel strip widgets matching the 7 active fader channels."""
+        """Create channel strip widgets matching the active fader channels."""
         for s in self.strips:
             s.deleteLater()
         self.strips.clear()
@@ -393,7 +432,6 @@ class MainWindow(QMainWindow):
             if not root:
                 return
 
-            channels = [c for c in root.children if c.type_name == "CHANNEL"]
             phys_count = self.client.profile.physical_faders
 
             source_colors: dict[int, str] = {}
@@ -406,18 +444,19 @@ class MainWindow(QMainWindow):
             seen_sources: set[int] = set()
             active_strips_data: list[tuple[int, int, str, str, bool]] = []
 
-            for ch_idx, ch_node in enumerate(channels):
-                src_id = int(ch_node.props.get("channelInputSource", -1))
-                if src_id != -1 and src_id not in seen_sources:
-                    seen_sources.add(src_id)
-                    src_name = INPUT_SOURCE_NAMES.get(src_id, f"IN {src_id}")
-                    col_hex = source_colors.get(src_id, "#00E5FF")
-                    is_phys = (len(active_strips_data) < phys_count)
-                    active_strips_data.append((ch_idx, src_id, src_name, col_hex, is_phys))
+            for c_pos, ch_node in enumerate(root.children):
+                if ch_node.type_name == "CHANNEL":
+                    src_id = int(ch_node.props.get("channelInputSource", -1))
+                    if src_id != -1 and src_id not in seen_sources:
+                        seen_sources.add(src_id)
+                        src_name = INPUT_SOURCE_NAMES.get(src_id, f"IN {src_id}")
+                        col_hex = source_colors.get(src_id, "#00E5FF")
+                        is_phys = (len(active_strips_data) < phys_count)
+                        active_strips_data.append((c_pos, src_id, src_name, col_hex, is_phys))
 
-        for disp_idx, (ch_idx, src_id, src_name, col_hex, is_phys) in enumerate(active_strips_data):
+        for disp_idx, (c_pos, src_id, src_name, col_hex, is_phys) in enumerate(active_strips_data):
             strip = ChannelStripWidget(
-                channel_idx=ch_idx,
+                channel_idx=c_pos,
                 source_id=src_id,
                 source_name=src_name,
                 color_hex=col_hex,
@@ -469,6 +508,7 @@ class MainWindow(QMainWindow):
             btn = SmartPadButton(slot_in_bank=slot, pad_idx=pad_idx, parent=self)
             btn.pad_triggered.connect(self._on_pad_triggered)
             btn.pad_selected.connect(self._on_pad_selected)
+            btn.pad_create_requested.connect(self._on_pad_create_requested)
 
             row, col = prof.pad_slot_to_coords(slot)
             self.grid_layout.addWidget(btn, row, col)
@@ -487,7 +527,7 @@ class MainWindow(QMainWindow):
 
         for b in range(self.visible_banks):
             btn = QPushButton(str(b + 1))
-            btn.setFixedSize(36, 28)
+            btn.setFixedSize(32, 24)
             btn.setCheckable(True)
             is_active = (b == self.current_bank)
             btn.setChecked(is_active)
@@ -501,7 +541,7 @@ class MainWindow(QMainWindow):
                         border: 2px solid {ACCENT_CYAN};
                         border-radius: 4px;
                         font-weight: 800;
-                        font-size: 11px;
+                        font-size: 10px;
                     }}
                     """
                 )
@@ -514,7 +554,7 @@ class MainWindow(QMainWindow):
                         border: 1px solid {BORDER_SUBTLE};
                         border-radius: 4px;
                         font-weight: 600;
-                        font-size: 11px;
+                        font-size: 10px;
                     }}
                     QPushButton:hover {{
                         color: #FFFFFF;
@@ -545,7 +585,6 @@ class MainWindow(QMainWindow):
             if not root:
                 return
 
-            channels = [c for c in root.children if c.type_name == "CHANNEL"]
             mixes = [c for c in root.children if c.type_name == "MIX"]
             phys = root.resolve_path([0])
             pots = [c for c in phys.children if c.type_name in ("POT", "YPOT")] if phys else []
@@ -589,13 +628,14 @@ class MainWindow(QMainWindow):
         mix_col = 1 if submix_id == 13 else max(0, min(int(submix_id), 12))
 
         for strip in self.strips:
-            ch_idx = strip.channel_idx
+            c_pos = strip.channel_idx
             src_id = strip.source_id
 
-            if ch_idx < len(channels):
-                ch_node = channels[ch_idx]
-                strip.set_mute(bool(ch_node.props.get("channelOutputMute", False)))
-                strip.set_solo(bool(ch_node.props.get("channelCueEnable", False)))
+            with self.client.lock:
+                if self.client.root and c_pos < len(self.client.root.children):
+                    ch_node = self.client.root.children[c_pos]
+                    strip.set_mute(bool(ch_node.props.get("channelOutputMute", False)))
+                    strip.set_solo(bool(ch_node.props.get("channelCueEnable", False)))
 
             mix_idx = src_id * 13 + mix_col
             if 0 <= mix_idx < len(mixes):
@@ -620,7 +660,7 @@ class MainWindow(QMainWindow):
 
             if pnode is None:
                 btn.update_state(
-                    pad_name=f"Pad {slot + 1}",
+                    pad_name=f"Pad #{slot + 1}",
                     pad_type=1,
                     color_index=-1,
                     is_active=False,
@@ -628,7 +668,7 @@ class MainWindow(QMainWindow):
                     is_occupied=False,
                 )
             else:
-                pname = str(pnode.props.get("padName") or f"Pad {slot + 1}")
+                pname = str(pnode.props.get("padName") or f"Pad #{slot + 1}")
                 ptype = int(pnode.props.get("padType", 1))
                 pcolor = int(pnode.props.get("padColourIndex", 0))
                 pactive = bool(pnode.props.get("padActive", False))
@@ -649,22 +689,16 @@ class MainWindow(QMainWindow):
 
     # --- Interaction Events ---
 
-    def _on_strip_fader_changed(self, ch_idx: int, level: int) -> None:
+    def _on_strip_fader_changed(self, c_pos: int, level: int) -> None:
         ratio = max(0.0, min(1.0, level / 127.0))
-        mix_str = f"{ratio:.6f}|{ratio:.6f}"
-
         submix_id = self.cmb_submix.currentData() or 13
         mix_col = 1 if submix_id == 13 else max(0, min(int(submix_id), 12))
 
         with self.client.lock:
             root = self.client.root
-            if not root:
+            if not root or c_pos >= len(root.children):
                 return
-
-            channels = [c for c in root.children if c.type_name == "CHANNEL"]
-            if ch_idx >= len(channels):
-                return
-            src_id = int(channels[ch_idx].props.get("channelInputSource", -1))
+            src_id = int(root.children[c_pos].props.get("channelInputSource", -1))
             if src_id == -1:
                 return
 
@@ -672,52 +706,37 @@ class MainWindow(QMainWindow):
             target_mix_idx = src_id * 13 + mix_col
             if target_mix_idx < len(mix_pairs):
                 root_mix_pos = mix_pairs[target_mix_idx][0]
+                mix_str = f"{ratio:.6f}|{ratio:.6f}"
                 self.client.set_property([root_mix_pos], "mixLevelWithAnchor", mix_str, type_tag=VarType.STRING)
 
             phys = root.resolve_path([0])
             if phys:
                 fader_pairs = [(i, child) for i, child in enumerate(phys.children) if child.type_name == "FADER"]
-                if ch_idx < len(fader_pairs):
-                    child_pos = fader_pairs[ch_idx][0]
+                # Match by channel index in list
+                ch_idx = [i for i, s in enumerate(self.strips) if s.channel_idx == c_pos]
+                if ch_idx and ch_idx[0] < len(fader_pairs):
+                    child_pos = fader_pairs[ch_idx[0]][0]
                     self.client.set_property([0, child_pos], "faderLevel", level, type_tag=VarType.INT32)
 
-    def _on_strip_mute_toggled(self, ch_idx: int, muted: bool) -> None:
-        with self.client.lock:
-            root = self.client.root
-            if not root:
-                return
-            channels = [c for c in root.children if c.type_name == "CHANNEL"]
-            if ch_idx < len(channels):
-                for c_pos, ch in enumerate(root.children):
-                    if ch is channels[ch_idx]:
-                        self.client.set_channel_mute(c_pos, muted)
-                        break
+    def _on_strip_mute_toggled(self, c_pos: int, muted: bool) -> None:
+        self.client.set_channel_mute(c_pos, muted)
 
-    def _on_strip_solo_toggled(self, ch_idx: int, soloed: bool) -> None:
-        with self.client.lock:
-            root = self.client.root
-            if not root:
-                return
-            channels = [c for c in root.children if c.type_name == "CHANNEL"]
-            if ch_idx < len(channels):
-                for c_pos, ch in enumerate(root.children):
-                    if ch is channels[ch_idx]:
-                        self.client.set_channel_solo(c_pos, soloed)
-                        break
+    def _on_strip_solo_toggled(self, c_pos: int, soloed: bool) -> None:
+        self.client.set_channel_solo(c_pos, soloed)
 
-    def _on_strip_selected(self, ch_idx: int) -> None:
-        self.selected_strip_idx = ch_idx
+    def _on_strip_selected(self, c_pos: int) -> None:
+        self.selected_strip_pos = c_pos
         self.selected_pad_idx = None
 
         for s in self.strips:
-            s.set_selected(s.channel_idx == ch_idx)
+            s.set_selected(s.channel_idx == c_pos)
 
         for p in self.pad_buttons:
             p.set_selected(False)
 
-        strip = next((s for s in self.strips if s.channel_idx == ch_idx), None)
+        strip = next((s for s in self.strips if s.channel_idx == c_pos), None)
         if strip:
-            self.inspector.show_channel(ch_idx, strip.source_id, strip.source_name, strip.color_hex)
+            self.inspector.show_channel(c_pos, strip.source_id, strip.source_name, strip.color_hex)
 
     def _on_channel_color_updated(self, source_id: int, hex_color: str) -> None:
         for s in self.strips:
@@ -742,9 +761,9 @@ class MainWindow(QMainWindow):
         self.client.trigger_pad(pad_idx)
 
     def _on_pad_selected(self, pad_idx: int, slot_in_bank: int) -> None:
-        """Select pad for editing in the bottom inspector."""
+        """Select pad for editing in the bottom-left inspector."""
         self.selected_pad_idx = pad_idx
-        self.selected_strip_idx = None
+        self.selected_strip_pos = None
 
         for s in self.strips:
             s.set_selected(False)
@@ -753,6 +772,13 @@ class MainWindow(QMainWindow):
             p.set_selected(p.slot_in_bank == slot_in_bank)
 
         self.inspector.show_pad(pad_idx, slot_in_bank, self.current_bank)
+
+    def _on_pad_create_requested(self, pad_idx: int, slot_in_bank: int) -> None:
+        """Create a new SMART Pad on the console and select it in the inspector (Point 7)."""
+        pad_name = f"Pad #{slot_in_bank + 1}"
+        self.client.add_pad_node(pad_idx, pad_name)
+        self._build_pad_grid()
+        self._on_pad_selected(pad_idx, slot_in_bank)
 
     def _on_prev_bank(self) -> None:
         if self.current_bank > 0:

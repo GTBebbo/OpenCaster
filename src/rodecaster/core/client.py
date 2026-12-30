@@ -199,6 +199,55 @@ class RodecasterClient:
         channel_path = [channel_child_idx]
         self.set_property(channel_path, "channelCueEnable", bool(soloed), type_tag=VarType.BOOL_TRUE if soloed else VarType.BOOL_FALSE)
 
+    def set_channel_pan(self, channel_child_idx: int, pan_val: float) -> None:
+        """
+        Set stereo pan (0.0 = Left, 0.5 = Center, 1.0 = Right).
+        Updates channelPan on CHANNEL and modulates left/right balance on active MIX node.
+        """
+        channel_path = [channel_child_idx]
+        self.set_property(channel_path, "channelPan", float(pan_val), type_tag=VarType.FLOAT64)
+        self.set_property(channel_path, "channelPanOn", True, type_tag=VarType.BOOL_TRUE)
+
+        with self.lock:
+            if not self.root:
+                return
+            if channel_child_idx >= len(self.root.children):
+                return
+            ch_node = self.root.children[channel_child_idx]
+            src_id = int(ch_node.props.get("channelInputSource", -1))
+            if src_id == -1:
+                return
+
+            mix_pairs = [(i, c) for i, c in enumerate(self.root.children) if c.type_name == "MIX"]
+            mix_idx = src_id * 13 + 1
+            if mix_idx >= len(mix_pairs):
+                return
+            root_mix_pos = mix_pairs[mix_idx][0]
+            mix_node = mix_pairs[mix_idx][1]
+            raw_val = mix_node.props.get("mixLevelWithAnchor", "0.0|0.0")
+            if isinstance(raw_val, str) and "|" in raw_val:
+                parts = raw_val.split("|", 1)
+                try:
+                    base = max(float(parts[0]), float(parts[1]))
+                except ValueError:
+                    base = 0.0
+            else:
+                try:
+                    base = float(raw_val or 0.0)
+                except ValueError:
+                    base = 0.0
+
+            if pan_val <= 0.5:
+                lvl_l = base
+                lvl_r = base * (pan_val * 2.0)
+            else:
+                lvl_l = base * ((1.0 - pan_val) * 2.0)
+                lvl_r = base
+
+            mix_str = f"{lvl_l:.6f}|{lvl_r:.6f}"
+
+        self.set_property([root_mix_pos], "mixLevelWithAnchor", mix_str, type_tag=VarType.STRING)
+
     def set_emergency_mute(self, active: bool) -> None:
         """Toggle emergency master mute."""
         with self.lock:

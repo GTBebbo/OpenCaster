@@ -11,18 +11,22 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QSlider,
     QVBoxLayout,
     QWidget,
 )
 
 from rodecaster.core.binary import VarType
-from rodecaster.gui.theme import ACCENT_CYAN, TEXT_MUTED, TEXT_PRIMARY
+from rodecaster.core.client import RodecasterClient
+from rodecaster.core.schema import PathResolver
+from rodecaster.gui.theme import ACCENT_CYAN, STUDIO_STYLESHEET, TEXT_MUTED, TEXT_PRIMARY
 
 
 class VoiceEffectsEditorWidget(QWidget):
@@ -176,3 +180,51 @@ class VoiceEffectsEditorWidget(QWidget):
     def _emit(self, prop_name: str, val: Any, type_tag: int) -> None:
         if not self._updating:
             self.fx_property_changed.emit(prop_name, val, type_tag)
+
+
+class VoiceEffectsDialog(QDialog):
+    """
+    Modal dialog wrapping VoiceEffectsEditorWidget for a specific padIdx.
+    """
+
+    def __init__(self, client: RodecasterClient, pad_idx: int, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.client = client
+        self.pad_idx = pad_idx
+        self.setWindowTitle(f"Voice Effects DSP - SMART Pad #{pad_idx + 1}")
+        self.resize(380, 520)
+        self.setStyleSheet(STUDIO_STYLESHEET)
+
+        lay = QVBoxLayout(self)
+        self.editor = VoiceEffectsEditorWidget(self)
+        self.editor.fx_property_changed.connect(self._on_fx_changed)
+        lay.addWidget(self.editor)
+
+        btn_close = QPushButton("Done")
+        btn_close.setFixedHeight(30)
+        btn_close.setStyleSheet(f"background-color: {ACCENT_CYAN}; color: #12141A; font-weight: 800;")
+        btn_close.clicked.connect(self.accept)
+        lay.addWidget(btn_close)
+
+        # Load initial props
+        fx_child_pos = self.client.ensure_pad_effect_node(pad_idx)
+        if fx_child_pos is not None:
+            with self.client.lock:
+                root = self.client.root
+                if root:
+                    fx_path = PathResolver.resolve_path(root, "PADEFFECTS") or [668]
+                    fx_root = root.resolve_path(fx_path)
+                    if fx_root and fx_child_pos < len(fx_root.children):
+                        self.editor.load_props(fx_root.children[fx_child_pos].props)
+
+    def _on_fx_changed(self, prop_name: str, val: Any, type_tag: int) -> None:
+        fx_child_pos = self.client.ensure_pad_effect_node(self.pad_idx)
+        if fx_child_pos is not None:
+            with self.client.lock:
+                root = self.client.root
+                fx_path = PathResolver.resolve_path(root, "PADEFFECTS") or [668] if root else [668]
+            self.client.set_property(fx_path + [fx_child_pos], prop_name, val, type_tag=type_tag)
+
+
+# Backwards compatibility alias
+VoiceFxEditorWidget = VoiceEffectsDialog

@@ -1,20 +1,21 @@
 """
-RØDECaster Linux Companion - Contextual Bottom Inspector Panel.
-Displays contextual configuration options for either the currently selected
-Fader Channel Strip or SMART Pad.
+RØDECaster Linux Companion - Contextual Inspector Panel.
+Docked in the bottom-left of the main studio window.
+Single-column vertical layout for editing Channel Faders and SMART Pads.
+Includes opaque color dropdown swatches, functional stereo pan slider, and pad management.
 MIT License - PySide6 LGPLv3 core only.
 """
 
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -28,25 +29,17 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from rodecaster.core.binary import VarType
 from rodecaster.core.client import RodecasterClient
-from rodecaster.core.schema import (
-    PAD_COLOR_PALETTE,
-    PAD_TYPES,
-    PLAY_MODES,
-    PathResolver,
-)
-from rodecaster.core.storage import TransferMountManager, prepare_wav_48k
-from rodecaster.core.tree import ValueTree
+from rodecaster.core.schema import PAD_COLOR_PALETTE, PAD_TYPES, PLAY_MODES, PathResolver
+from rodecaster.core.storage import TransferMountManager
 from rodecaster.gui.theme import (
     ACCENT_CYAN,
     ACCENT_GREEN,
-    ACCENT_ORANGE,
     ACCENT_RED,
     BG_DARKEST,
     BG_HOVER,
@@ -57,12 +50,94 @@ from rodecaster.gui.theme import (
     TEXT_MUTED,
     TEXT_PRIMARY,
 )
-from rodecaster.gui.widgets.fx_editor import VoiceEffectsEditorWidget
+from rodecaster.gui.widgets.fx_editor import VoiceFxEditorWidget
 
 
-class ContextualInspector(QFrame):
+def make_color_icon(hex_color: str, size: int = 16) -> QIcon:
+    """Create a crisp circular color swatch icon for dropdowns."""
+    pix = QPixmap(size, size)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(QColor(hex_color))
+    p.setPen(QColor(BORDER_SUBTLE))
+    p.drawEllipse(1, 1, size - 2, size - 2)
+    p.end()
+    return QIcon(pix)
+
+
+class ColorDropdown(QComboBox):
     """
-    Bottom drawer inspector switching dynamically between Channel settings and Pad settings.
+    Opaque dropdown box displaying a color swatch + color name for the 12 LED palette colors.
+    """
+
+    color_selected = Signal(int, str)  # (color_idx, hex_str)
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(30)
+        self.setStyleSheet(
+            f"""
+            QComboBox {{
+                background-color: {BG_INPUT};
+                color: {TEXT_PRIMARY};
+                border: 1px solid {BORDER_SUBTLE};
+                border-radius: 4px;
+                padding: 4px 8px;
+                font-weight: 600;
+                font-size: 11px;
+            }}
+            QComboBox:focus {{
+                border-color: {ACCENT_CYAN};
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: {BG_PANEL};
+                color: {TEXT_PRIMARY};
+                border: 1px solid {ACCENT_CYAN};
+                selection-background-color: {BG_HOVER};
+                selection-color: {ACCENT_CYAN};
+                outline: none;
+            }}
+            """
+        )
+        if self.view() and self.view().window():
+            self.view().window().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+
+        # Populate with 12 colors
+        for c in PAD_COLOR_PALETTE:
+            idx = int(c["index"])
+            name = str(c["name"])
+            hex_str = str(c["hex"])
+            icon = make_color_icon(hex_str)
+            self.addItem(icon, f"  {name}", (idx, hex_str))
+
+        self.currentIndexChanged.connect(self._on_index_changed)
+
+    def _on_index_changed(self, index: int) -> None:
+        data = self.currentData()
+        if data:
+            self.color_selected.emit(data[0], data[1])
+
+    def set_color_index(self, idx: int) -> None:
+        if 0 <= idx < self.count():
+            self.blockSignals(True)
+            self.setCurrentIndex(idx)
+            self.blockSignals(False)
+
+    def set_color_hex(self, hex_str: str) -> None:
+        target = hex_str.lower()
+        for i in range(self.count()):
+            data = self.itemData(i)
+            if data and data[1].lower() == target:
+                self.blockSignals(True)
+                self.setCurrentIndex(i)
+                self.blockSignals(False)
+                return
+
+
+class ContextualInspector(QWidget):
+    """
+    Bottom-left contextual drawer providing single-column editing controls for the selected item.
     """
 
     channel_color_changed = Signal(int, str)  # (source_id, hex_color)
@@ -72,616 +147,553 @@ class ContextualInspector(QFrame):
         self.client = client
         self.mount_mgr = TransferMountManager(client)
 
-        self._active_channel_idx: Optional[int] = None
-        self._active_source_id: Optional[int] = None
-        self._active_pad_idx: Optional[int] = None
-        self._active_slot_in_bank: Optional[int] = None
-        self._active_bank: int = 0
-        self._updating = False
+        self.current_channel_pos_in_root: Optional[int] = None
+        self.current_channel_src_id: Optional[int] = None
+        self.current_pad_idx: Optional[int] = None
+        self.current_bank_idx: int = 0
 
-        self.setFixedHeight(230)
+        self.setFixedHeight(300)
         self.setStyleSheet(
             f"""
             ContextualInspector {{
                 background-color: {BG_PANEL};
-                border-top: 1px solid {BORDER_SUBTLE};
+                border: 1px solid {BORDER_SUBTLE};
+                border-radius: 8px;
             }}
             """
         )
 
         self._setup_ui()
+        self.show_empty()
 
     def _setup_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(6)
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(10, 8, 10, 8)
+        main_layout.setSpacing(6)
 
-        self.stack = QStackedWidget()
+        # Header Title Bar
+        header = QHBoxLayout()
+        self.lbl_title = QLabel("INSPECTOR")
+        self.lbl_title.setStyleSheet(f"font-size: 11px; font-weight: 800; color: {ACCENT_CYAN}; letter-spacing: 0.5px;")
+        header.addWidget(self.lbl_title)
+        header.addStretch()
 
-        # Page 0: Empty prompt
-        self.page_empty = QWidget()
-        lay_emp = QVBoxLayout(self.page_empty)
-        lbl_hint = QLabel("Select a Fader or SMART Pad above to view and edit its parameters.")
-        lbl_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_hint.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 13px; font-weight: 600;")
-        lay_emp.addWidget(lbl_hint)
-        self.stack.addWidget(self.page_empty)
+        self.btn_close = QPushButton("✕")
+        self.btn_close.setFixedSize(22, 22)
+        self.btn_close.setToolTip("Close Inspector")
+        self.btn_close.setStyleSheet(
+            f"background: transparent; color: {TEXT_MUTED}; border: none; font-weight: bold;"
+        )
+        self.btn_close.clicked.connect(self.show_empty)
+        header.addWidget(self.btn_close)
+        main_layout.addLayout(header)
 
-        # Page 1: Channel Strip Inspector
-        self.page_channel = QWidget()
-        self._setup_channel_page()
-        self.stack.addWidget(self.page_channel)
-
-        # Page 2: SMART Pad Inspector
-        self.page_pad = QWidget()
-        self._setup_pad_page()
-        self.stack.addWidget(self.page_pad)
-
-        layout.addWidget(self.stack)
-
-    # --- Channel Inspector Page ---
-
-    def _setup_channel_page(self) -> None:
-        lay = QHBoxLayout(self.page_channel)
-        lay.setContentsMargins(4, 4, 4, 4)
-        lay.setSpacing(14)
-
-        # Column 1: Info & Color Swatches
-        col1 = QVBoxLayout()
-        self.lbl_ch_title = QLabel("CHANNEL SETTINGS")
-        self.lbl_ch_title.setStyleSheet(f"color: {ACCENT_CYAN}; font-size: 13px; font-weight: 800;")
-        col1.addWidget(self.lbl_ch_title)
-
-        lbl_col = QLabel("Channel Label Color:")
-        lbl_col.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 11px;")
-        col1.addWidget(lbl_col)
-
-        # 12-color grid for Channel Header
-        color_grid = QGridLayout()
-        color_grid.setSpacing(4)
-        self.ch_color_group = QButtonGroup(self)
-        self.ch_color_group.idClicked.connect(self._on_channel_color_picked)
-
-        for col_def in PAD_COLOR_PALETTE:
-            idx = int(col_def["index"])
-            hex_code = str(col_def["hex"])
-            btn_col = QPushButton()
-            btn_col.setFixedSize(24, 24)
-            btn_col.setCheckable(True)
-            btn_col.setToolTip(str(col_def["name"]))
-            btn_col.setStyleSheet(
-                f"""
-                QPushButton {{
-                    background-color: {hex_code};
-                    border: 1px solid {BORDER_SUBTLE};
-                    border-radius: 4px;
-                }}
-                QPushButton:checked {{
-                    border: 2px solid #FFFFFF;
-                }}
-                """
-            )
-            self.ch_color_group.addButton(btn_col, idx)
-            row = idx // 6
-            c = idx % 6
-            color_grid.addWidget(btn_col, row, c)
-
-        col1.addLayout(color_grid)
-        col1.addStretch()
-        lay.addLayout(col1)
-
-        # Column 2: Mute, Solo & Pan
-        col2 = QVBoxLayout()
-        col2.addWidget(QLabel("Routing & Pan:"))
-
-        row_toggles = QHBoxLayout()
-        self.chk_ch_mute = QCheckBox("Output Mute")
-        self.chk_ch_mute.toggled.connect(self._on_ch_mute_toggled)
-        self.chk_ch_solo = QCheckBox("Solo / Cue (PFL)")
-        self.chk_ch_solo.toggled.connect(self._on_ch_solo_toggled)
-        row_toggles.addWidget(self.chk_ch_mute)
-        row_toggles.addWidget(self.chk_ch_solo)
-        col2.addLayout(row_toggles)
-
-        row_pan = QHBoxLayout()
-        row_pan.addWidget(QLabel("Pan:"))
-        self.slider_pan = QSlider(Qt.Orientation.Horizontal)
-        self.slider_pan.setRange(-50, 50)
-        self.slider_pan.setValue(0)
-        self.lbl_pan_val = QLabel("Center")
-        self.lbl_pan_val.setFixedWidth(50)
-        self.slider_pan.valueChanged.connect(self._on_pan_changed)
-        row_pan.addWidget(self.slider_pan)
-        row_pan.addWidget(self.lbl_pan_val)
-        col2.addLayout(row_pan)
-
-        btn_reset_fader = QPushButton("Set Fader to Unity (0 dB)")
-        btn_reset_fader.clicked.connect(self._on_fader_unity)
-        col2.addWidget(btn_reset_fader)
-
-        col2.addStretch()
-        lay.addLayout(col2)
-        lay.addStretch()
-
-    # --- SMART Pad Inspector Page ---
-
-    def _setup_pad_page(self) -> None:
+        # Scroll area for single-column content (no horizontal scrollbar!)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setStyleSheet("background: transparent;")
 
-        content = QWidget()
-        lay = QHBoxLayout(content)
-        lay.setContentsMargins(4, 4, 4, 4)
-        lay.setSpacing(14)
+        self.content_widget = QWidget()
+        self.content_layout = QVBoxLayout(self.content_widget)
+        self.content_layout.setContentsMargins(0, 0, 4, 0)
+        self.content_layout.setSpacing(8)
 
-        # Col 1: Identity & LED Palette
-        col1 = QVBoxLayout()
-        self.lbl_pad_title = QLabel("PAD SETTINGS")
-        self.lbl_pad_title.setStyleSheet(f"color: {ACCENT_CYAN}; font-size: 13px; font-weight: 800;")
-        col1.addWidget(self.lbl_pad_title)
+        scroll.setWidget(self.content_widget)
+        main_layout.addWidget(scroll, 1)
 
+        # Create sub-panels
+        self._build_empty_panel()
+        self._build_channel_panel()
+        self._build_pad_panel()
+
+    def _build_empty_panel(self) -> None:
+        self.empty_widget = QWidget()
+        lay = QVBoxLayout(self.empty_widget)
+        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl = QLabel("Click any Channel Fader or SMART Pad [✎] to edit settings.")
+        lbl.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 11px; font-style: italic;")
+        lay.addWidget(lbl)
+        self.content_layout.addWidget(self.empty_widget)
+
+    # --- Channel Inspector Panel (Single Column) ---
+
+    def _build_channel_panel(self) -> None:
+        self.channel_widget = QWidget()
+        lay = QVBoxLayout(self.channel_widget)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+
+        # Row 1: Source & Color Dropdown
+        row_color = QHBoxLayout()
+        row_color.setSpacing(8)
+        lbl_c = QLabel("Channel Color:")
+        lbl_c.setStyleSheet("font-size: 11px; font-weight: 700; color: #FFFFFF;")
+        row_color.addWidget(lbl_c)
+
+        self.cmb_channel_color = ColorDropdown(self)
+        self.cmb_channel_color.color_selected.connect(self._on_channel_color_selected)
+        row_color.addWidget(self.cmb_channel_color, 1)
+        lay.addLayout(row_color)
+
+        # Row 2: Stereo Pan Balance Slider
+        grp_pan = QFrame()
+        grp_pan.setStyleSheet(f"background-color: {BG_INPUT}; border-radius: 6px; padding: 6px;")
+        lay_pan = QVBoxLayout(grp_pan)
+        lay_pan.setSpacing(4)
+
+        row_pan_header = QHBoxLayout()
+        lbl_p = QLabel("Stereo Pan:")
+        lbl_p.setStyleSheet("font-size: 11px; font-weight: 700; color: #FFFFFF;")
+        row_pan_header.addWidget(lbl_p)
+
+        self.lbl_pan_val = QLabel("Center (0)")
+        self.lbl_pan_val.setStyleSheet(f"font-size: 10px; font-weight: 700; color: {ACCENT_CYAN};")
+        row_pan_header.addWidget(self.lbl_pan_val, 0, Qt.AlignmentFlag.AlignRight)
+        lay_pan.addLayout(row_pan_header)
+
+        self.sld_pan = QSlider(Qt.Orientation.Horizontal)
+        self.sld_pan.setRange(-100, 100)
+        self.sld_pan.setValue(0)
+        self.sld_pan.valueChanged.connect(self._on_pan_changed)
+        lay_pan.addWidget(self.sld_pan)
+
+        row_pan_labels = QHBoxLayout()
+        lbl_l = QLabel("L 100%")
+        lbl_l.setStyleSheet(f"font-size: 9px; color: {TEXT_MUTED};")
+        row_pan_labels.addWidget(lbl_l)
+        row_pan_labels.addStretch()
+        lbl_r = QLabel("R 100%")
+        lbl_r.setStyleSheet(f"font-size: 9px; color: {TEXT_MUTED};")
+        row_pan_labels.addWidget(lbl_r)
+        lay_pan.addLayout(row_pan_labels)
+        lay.addWidget(grp_pan)
+
+        # Row 3: Actions
+        row_act = QHBoxLayout()
+        row_act.setSpacing(8)
+
+        btn_center = QPushButton("Center Pan")
+        btn_center.setFixedHeight(26)
+        btn_center.clicked.connect(lambda: self.sld_pan.setValue(0))
+        row_act.addWidget(btn_center)
+
+        btn_unity = QPushButton("Set Fader to Unity (0 dB)")
+        btn_unity.setFixedHeight(26)
+        btn_unity.setStyleSheet(f"background-color: {ACCENT_CYAN}; color: {BG_DARKEST}; font-weight: 800;")
+        btn_unity.clicked.connect(self._on_unity_clicked)
+        row_act.addWidget(btn_unity, 1)
+
+        lay.addLayout(row_act)
+        self.content_layout.addWidget(self.channel_widget)
+
+    # --- Pad Inspector Panel (Single Column) ---
+
+    def _build_pad_panel(self) -> None:
+        self.pad_widget = QWidget()
+        lay = QVBoxLayout(self.pad_widget)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+
+        # Row 1: Name LineEdit
         row_name = QHBoxLayout()
-        row_name.addWidget(QLabel("Name:"))
+        row_name.setSpacing(8)
+        lbl_n = QLabel("Pad Name:")
+        lbl_n.setStyleSheet("font-size: 11px; font-weight: 700; color: #FFFFFF;")
+        row_name.addWidget(lbl_n)
+
         self.txt_pad_name = QLineEdit()
-        self.txt_pad_name.setFixedWidth(130)
-        self.txt_pad_name.editingFinished.connect(self._on_pad_name_edited)
-        row_name.addWidget(self.txt_pad_name)
-        col1.addLayout(row_name)
+        self.txt_pad_name.setFixedHeight(28)
+        self.txt_pad_name.textChanged.connect(self._on_pad_name_changed)
+        row_name.addWidget(self.txt_pad_name, 1)
+        lay.addLayout(row_name)
 
-        row_type = QHBoxLayout()
-        row_type.addWidget(QLabel("Type:"))
+        # Row 2: Type Dropdown & Color Dropdown
+        row_props = QHBoxLayout()
+        row_props.setSpacing(8)
+
+        lbl_t = QLabel("Type:")
+        lbl_t.setStyleSheet("font-size: 11px; font-weight: 700; color: #FFFFFF;")
+        row_props.addWidget(lbl_t)
+
         self.cmb_pad_type = QComboBox()
-        self.cmb_pad_type.setFixedWidth(130)
-        for t_id, t_label in PAD_TYPES.items():
-            self.cmb_pad_type.addItem(t_label, t_id)
+        self.cmb_pad_type.setFixedHeight(28)
+        self.cmb_pad_type.setStyleSheet(
+            f"""
+            QComboBox {{
+                background-color: {BG_INPUT};
+                color: {TEXT_PRIMARY};
+                border: 1px solid {BORDER_SUBTLE};
+                border-radius: 4px;
+                padding: 4px 8px;
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: {BG_PANEL};
+                color: {TEXT_PRIMARY};
+                border: 1px solid {ACCENT_CYAN};
+            }}
+            """
+        )
+        if self.cmb_pad_type.view() and self.cmb_pad_type.view().window():
+            self.cmb_pad_type.view().window().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+
+        for tid, tname in PAD_TYPES.items():
+            self.cmb_pad_type.addItem(tname, tid)
         self.cmb_pad_type.currentIndexChanged.connect(self._on_pad_type_changed)
-        row_type.addWidget(self.cmb_pad_type)
-        col1.addLayout(row_type)
+        row_props.addWidget(self.cmb_pad_type, 1)
 
-        # 12-color grid for Pad LED
-        color_grid = QGridLayout()
-        color_grid.setSpacing(4)
-        self.pad_color_group = QButtonGroup(self)
-        self.pad_color_group.idClicked.connect(self._on_pad_color_picked)
+        lbl_pc = QLabel("LED:")
+        lbl_pc.setStyleSheet("font-size: 11px; font-weight: 700; color: #FFFFFF;")
+        row_props.addWidget(lbl_pc)
 
-        for col_def in PAD_COLOR_PALETTE:
-            idx = int(col_def["index"])
-            hex_code = str(col_def["hex"])
-            btn_col = QPushButton()
-            btn_col.setFixedSize(22, 22)
-            btn_col.setCheckable(True)
-            btn_col.setToolTip(str(col_def["name"]))
-            btn_col.setStyleSheet(
-                f"""
-                QPushButton {{
-                    background-color: {hex_code};
-                    border: 1px solid {BORDER_SUBTLE};
-                    border-radius: 4px;
-                }}
-                QPushButton:checked {{
-                    border: 2px solid #FFFFFF;
-                }}
-                """
-            )
-            self.pad_color_group.addButton(btn_col, idx)
-            row = idx // 6
-            c = idx % 6
-            color_grid.addWidget(btn_col, row, c)
+        self.cmb_pad_color = ColorDropdown(self)
+        self.cmb_pad_color.color_selected.connect(self._on_pad_color_selected)
+        row_props.addWidget(self.cmb_pad_color, 1)
+        lay.addLayout(row_props)
 
-        col1.addLayout(color_grid)
-        lay.addLayout(col1)
+        # Row 3: Play Mode (Opaque!) & Gain Slider
+        row_mode_gain = QHBoxLayout()
+        row_mode_gain.setSpacing(8)
 
-        # Col 2: Playback & Gain
-        col2 = QVBoxLayout()
-        col2.addWidget(QLabel("Playback & Gain:"))
+        lbl_m = QLabel("Mode:")
+        lbl_m.setStyleSheet("font-size: 11px; font-weight: 700; color: #FFFFFF;")
+        row_mode_gain.addWidget(lbl_m)
 
-        row_mode = QHBoxLayout()
-        row_mode.addWidget(QLabel("Mode:"))
         self.cmb_play_mode = QComboBox()
-        for pm_id, pm_label in PLAY_MODES.items():
-            self.cmb_play_mode.addItem(pm_label, pm_id)
+        self.cmb_play_mode.setFixedHeight(28)
+        self.cmb_play_mode.setStyleSheet(
+            f"""
+            QComboBox {{
+                background-color: {BG_INPUT};
+                color: {TEXT_PRIMARY};
+                border: 1px solid {BORDER_SUBTLE};
+                border-radius: 4px;
+                padding: 4px 8px;
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: {BG_PANEL};
+                color: {TEXT_PRIMARY};
+                border: 1px solid {ACCENT_CYAN};
+            }}
+            """
+        )
+        if self.cmb_play_mode.view() and self.cmb_play_mode.view().window():
+            self.cmb_play_mode.view().window().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+
+        for mid, mname in PLAY_MODES.items():
+            self.cmb_play_mode.addItem(mname, mid)
         self.cmb_play_mode.currentIndexChanged.connect(self._on_play_mode_changed)
-        row_mode.addWidget(self.cmb_play_mode)
-        col2.addLayout(row_mode)
+        row_mode_gain.addWidget(self.cmb_play_mode, 1)
 
-        row_chk = QHBoxLayout()
         self.chk_loop = QCheckBox("Loop")
-        self.chk_loop.toggled.connect(lambda v: self._set_pad_prop("padLoop", v, VarType.BOOL_TRUE if v else VarType.BOOL_FALSE))
-        self.chk_replay = QCheckBox("Retrigger")
-        self.chk_replay.toggled.connect(lambda v: self._set_pad_prop("padReplay", v, VarType.BOOL_TRUE if v else VarType.BOOL_FALSE))
-        row_chk.addWidget(self.chk_loop)
-        row_chk.addWidget(self.chk_replay)
-        col2.addLayout(row_chk)
+        self.chk_loop.toggled.connect(self._on_loop_toggled)
+        row_mode_gain.addWidget(self.chk_loop)
 
-        row_gain = QHBoxLayout()
-        row_gain.addWidget(QLabel("Gain:"))
-        self.slider_gain = QSlider(Qt.Orientation.Horizontal)
-        self.slider_gain.setRange(-30, 12)
-        self.slider_gain.setValue(0)
+        self.chk_replay = QCheckBox("Retrigger")
+        self.chk_replay.toggled.connect(self._on_replay_toggled)
+        row_mode_gain.addWidget(self.chk_replay)
+
+        lay.addLayout(row_mode_gain)
+
+        # Row 4: Gain Slider (-30 to +12 dB)
+        grp_gain = QFrame()
+        grp_gain.setStyleSheet(f"background-color: {BG_INPUT}; border-radius: 6px; padding: 4px 8px;")
+        lay_g = QHBoxLayout(grp_gain)
+        lay_g.setSpacing(8)
+
+        lbl_gain = QLabel("Gain:")
+        lbl_gain.setStyleSheet("font-size: 11px; font-weight: 700; color: #FFFFFF;")
+        lay_g.addWidget(lbl_gain)
+
+        self.sld_gain = QSlider(Qt.Orientation.Horizontal)
+        self.sld_gain.setRange(-30, 12)
+        self.sld_gain.setValue(0)
+        self.sld_gain.valueChanged.connect(self._on_gain_changed)
+        lay_g.addWidget(self.sld_gain, 1)
+
         self.lbl_gain_val = QLabel("0.0 dB")
         self.lbl_gain_val.setFixedWidth(50)
-        self.slider_gain.valueChanged.connect(self._on_gain_changed)
-        row_gain.addWidget(self.slider_gain)
-        row_gain.addWidget(self.lbl_gain_val)
-        col2.addLayout(row_gain)
+        self.lbl_gain_val.setStyleSheet(f"font-size: 10px; font-weight: 700; color: {ACCENT_CYAN};")
+        lay_g.addWidget(self.lbl_gain_val)
+        lay.addWidget(grp_gain)
 
-        btn_upload = QPushButton("Upload Audio...")
-        btn_upload.setStyleSheet(f"background-color: {ACCENT_CYAN}; color: {BG_DARKEST}; font-weight: 800; border-radius: 4px; padding: 4px 10px;")
-        btn_upload.clicked.connect(self._on_upload_audio)
-        col2.addWidget(btn_upload)
+        # Row 5: Audio Upload & FX Editor & Delete
+        row_actions = QHBoxLayout()
+        row_actions.setSpacing(8)
+
+        self.btn_upload = QPushButton("Upload Audio...")
+        self.btn_upload.setFixedHeight(28)
+        self.btn_upload.setStyleSheet(f"background-color: {ACCENT_CYAN}; color: {BG_DARKEST}; font-weight: 800;")
+        self.btn_upload.clicked.connect(self._on_upload_clicked)
+        row_actions.addWidget(self.btn_upload, 1)
+
+        self.btn_fx = QPushButton("Voice FX...")
+        self.btn_fx.setFixedHeight(28)
+        self.btn_fx.clicked.connect(self._on_open_fx_editor)
+        row_actions.addWidget(self.btn_fx)
 
         btn_delete = QPushButton("Delete Pad")
-        btn_delete.setStyleSheet(f"color: {ACCENT_RED}; border: 1px solid {ACCENT_RED}; border-radius: 4px; padding: 4px 10px;")
-        btn_delete.clicked.connect(self._on_delete_pad)
-        col2.addWidget(btn_delete)
+        btn_delete.setFixedHeight(28)
+        btn_delete.setStyleSheet(f"color: {ACCENT_RED}; border-color: {ACCENT_RED};")
+        btn_delete.clicked.connect(self._on_delete_pad_clicked)
+        row_actions.addWidget(btn_delete)
 
-        lay.addLayout(col2)
+        lay.addLayout(row_actions)
+        self.content_layout.addWidget(self.pad_widget)
 
-        # Col 3: Voice Effects DSP Editor (Embedded)
-        self.fx_editor = VoiceEffectsEditorWidget(self)
-        self.fx_editor.fx_property_changed.connect(self._on_fx_property_changed)
-        lay.addWidget(self.fx_editor)
+    # --- Mode Switchers ---
 
-        scroll.setWidget(content)
-        main_lay = QVBoxLayout(self.page_pad)
-        main_lay.setContentsMargins(0, 0, 0, 0)
-        main_lay.addWidget(scroll)
+    def show_empty(self) -> None:
+        self.lbl_title.setText("INSPECTOR")
+        self.empty_widget.setVisible(True)
+        self.channel_widget.setVisible(False)
+        self.pad_widget.setVisible(False)
+        self.current_channel_pos_in_root = None
+        self.current_pad_idx = None
 
-    # --- Public View Selection Methods ---
+    def show_channel(self, channel_pos_in_root: int, source_id: int, source_name: str, color_hex: str) -> None:
+        self.current_channel_pos_in_root = channel_pos_in_root
+        self.current_channel_src_id = source_id
+        self.current_pad_idx = None
 
-    def show_channel(self, channel_idx: int, source_id: int, source_name: str, color_hex: str) -> None:
-        self._active_channel_idx = channel_idx
-        self._active_source_id = source_id
-        self._active_pad_idx = None
+        self.lbl_title.setText(f"CHANNEL: {source_name} (ID {source_id})")
+        self.empty_widget.setVisible(False)
+        self.channel_widget.setVisible(True)
+        self.pad_widget.setVisible(False)
 
-        self._updating = True
-        try:
-            self.lbl_ch_title.setText(f"CHANNEL: {source_name} (Source #{source_id})")
+        # Set active color
+        self.cmb_channel_color.set_color_hex(color_hex)
 
-            # Check if source color matches palette
-            for col_def in PAD_COLOR_PALETTE:
-                if col_def["hex"].lower() == color_hex.lower():
-                    btn = self.ch_color_group.button(int(col_def["index"]))
-                    if btn:
-                        btn.setChecked(True)
-                    break
-
-            # Load mute & solo from channel
-            with self.client.lock:
-                root = self.client.root
-                if root:
-                    channels = [c for c in root.children if c.type_name == "CHANNEL"]
-                    if channel_idx < len(channels):
-                        ch_node = channels[channel_idx]
-                        self.chk_ch_mute.setChecked(bool(ch_node.props.get("channelOutputMute", False)))
-                        self.chk_ch_solo.setChecked(bool(ch_node.props.get("channelCueEnable", False)))
-                        pan = float(ch_node.props.get("channelPan", 0.5))
-                        self.slider_pan.setValue(int(round((pan - 0.5) * 100)))
-                        self._update_pan_label(self.slider_pan.value())
-
-            self.stack.setCurrentIndex(1)
-        finally:
-            self._updating = False
-
-    def show_pad(self, pad_idx: int, slot_in_bank: int, bank: int) -> None:
-        self._active_pad_idx = pad_idx
-        self._active_slot_in_bank = slot_in_bank
-        self._active_bank = bank
-        self._active_channel_idx = None
-
-        self._updating = True
-        try:
-            self.lbl_pad_title.setText(f"PAD #{slot_in_bank + 1} (Bank {bank + 1} • Global Slot #{pad_idx + 1})")
-
-            with self.client.lock:
-                root = self.client.root
-                pnode = None
-                if root:
-                    pads_path = PathResolver.resolve_path(root, "SOUNDPADS")
-                    pads_root = root.resolve_path(pads_path) if pads_path else None
-                    if pads_root:
-                        for p in pads_root.children:
-                            if int(p.props.get("padIdx", -1)) == pad_idx:
-                                pnode = p
-                                break
-
-            if pnode is None:
-                self.txt_pad_name.setText("")
-                self.cmb_pad_type.setCurrentIndex(0)
-                self.cmb_play_mode.setCurrentIndex(0)
-                self.chk_loop.setChecked(False)
-                self.chk_replay.setChecked(True)
-                self.slider_gain.setValue(0)
-                self.lbl_gain_val.setText("0.0 dB")
-                self.fx_editor.setVisible(False)
-            else:
-                self.txt_pad_name.setText(str(pnode.props.get("padName", "")))
-                ptype = int(pnode.props.get("padType", 1))
-                idx = self.cmb_pad_type.findData(ptype)
-                if idx >= 0:
-                    self.cmb_pad_type.setCurrentIndex(idx)
-
-                pcolor = int(pnode.props.get("padColourIndex", 0))
-                btn_col = self.pad_color_group.button(pcolor)
-                if btn_col:
-                    btn_col.setChecked(True)
-
-                pmode = int(pnode.props.get("padPlayMode", 0))
-                pm_idx = self.cmb_play_mode.findData(pmode)
-                if pm_idx >= 0:
-                    self.cmb_play_mode.setCurrentIndex(pm_idx)
-
-                self.chk_loop.setChecked(bool(pnode.props.get("padLoop", False)))
-                self.chk_replay.setChecked(bool(pnode.props.get("padReplay", True)))
-
-                gain = float(pnode.props.get("padGain", 0.0))
-                self.slider_gain.setValue(int(round(gain)))
-                self.lbl_gain_val.setText(f"{gain:+.1f} dB")
-
-                if ptype == 2:
-                    self.fx_editor.setVisible(True)
-                    self._load_fx_params(pad_idx)
-                else:
-                    self.fx_editor.setVisible(False)
-
-            self.stack.setCurrentIndex(2)
-        finally:
-            self._updating = False
-
-    def clear_selection(self) -> None:
-        self._active_channel_idx = None
-        self._active_pad_idx = None
-        self.stack.setCurrentIndex(0)
-
-    # --- Internal Event Handlers ---
-
-    def _on_channel_color_picked(self, color_idx: int) -> None:
-        if self._updating or self._active_source_id is None:
-            return
-
-        col_def = PAD_COLOR_PALETTE[color_idx]
-        hex_rgb = col_def["hex"].lstrip("#")
-        argb_hex = f"ff{hex_rgb}"  # e.g. ffd43580
-
-        # Update INPUTSOURCE node
+        # Read pan from channel
         with self.client.lock:
             root = self.client.root
-            if root:
-                for path, node in root.find_all("INPUTSOURCE"):
-                    if int(node.props.get("inputId", -99)) == self._active_source_id:
-                        self.client.set_property(path, "inputColour", argb_hex, type_tag=VarType.STRING)
+            if root and channel_pos_in_root < len(root.children):
+                ch_node = root.children[channel_pos_in_root]
+                pan_val = float(ch_node.props.get("channelPan", 0.5))
+            else:
+                pan_val = 0.5
+
+        slider_val = int(round((pan_val - 0.5) * 200.0))
+        self.sld_pan.blockSignals(True)
+        self.sld_pan.setValue(slider_val)
+        self.sld_pan.blockSignals(False)
+        self._update_pan_label(slider_val)
+
+    def show_pad(self, pad_idx: int, slot_in_bank: int, bank_idx: int) -> None:
+        self.current_pad_idx = pad_idx
+        self.current_bank_idx = bank_idx
+        self.current_channel_pos_in_root = None
+
+        self.lbl_title.setText(f"SMART PAD #{slot_in_bank + 1} (Bank {bank_idx + 1})")
+        self.empty_widget.setVisible(False)
+        self.channel_widget.setVisible(False)
+        self.pad_widget.setVisible(True)
+
+        with self.client.lock:
+            root = self.client.root
+            pads_path = PathResolver.resolve_path(root, "SOUNDPADS") if root else None
+            pads_root = root.resolve_path(pads_path) if (root and pads_path) else None
+            pnode = None
+            if pads_root:
+                for p in pads_root.children:
+                    if p.props.get("padIdx") == pad_idx:
+                        pnode = p
                         break
 
-        self.channel_color_changed.emit(self._active_source_id, col_def["hex"])
+        if pnode:
+            pname = str(pnode.props.get("padName", f"Pad #{slot_in_bank + 1}"))
+            ptype = int(pnode.props.get("padType", 1))
+            pcol = int(pnode.props.get("padColourIndex", 0))
+            pmode = int(pnode.props.get("padPlayMode", 0))
+            pgain = float(pnode.props.get("padGain", 0.0))
+            ploop = bool(pnode.props.get("padLoop", False))
+            preplay = bool(pnode.props.get("padReplay", True))
 
-    def _on_ch_mute_toggled(self, checked: bool) -> None:
-        if not self._updating and self._active_channel_idx is not None:
+            self.txt_pad_name.blockSignals(True)
+            self.txt_pad_name.setText(pname)
+            self.txt_pad_name.blockSignals(False)
+
+            self.cmb_pad_type.blockSignals(True)
+            idx = self.cmb_pad_type.findData(ptype)
+            if idx >= 0:
+                self.cmb_pad_type.setCurrentIndex(idx)
+            self.cmb_pad_type.blockSignals(False)
+
+            self.cmb_pad_color.set_color_index(pcol)
+
+            self.cmb_play_mode.blockSignals(True)
+            pidx = self.cmb_play_mode.findData(pmode)
+            if pidx >= 0:
+                self.cmb_play_mode.setCurrentIndex(pidx)
+            self.cmb_play_mode.blockSignals(False)
+
+            self.sld_gain.blockSignals(True)
+            self.sld_gain.setValue(int(round(pgain)))
+            self.lbl_gain_val.setText(f"{pgain:+.1f} dB")
+            self.sld_gain.blockSignals(False)
+
+            self.chk_loop.blockSignals(True)
+            self.chk_loop.setChecked(ploop)
+            self.chk_loop.blockSignals(False)
+
+            self.chk_replay.blockSignals(True)
+            self.chk_replay.setChecked(preplay)
+            self.chk_replay.blockSignals(False)
+
+            self.btn_fx.setVisible(ptype == 2)
+            self.btn_upload.setVisible(ptype == 1)
+
+    # --- Channel Handlers ---
+
+    def _on_channel_color_selected(self, color_idx: int, hex_str: str) -> None:
+        if self.current_channel_src_id is not None:
+            # Format as ARGB string (e.g. ff00e5ff)
+            argb_str = f"ff{hex_str.lstrip('#').lower()}"
             with self.client.lock:
                 root = self.client.root
                 if root:
-                    channels = [c for c in root.children if c.type_name == "CHANNEL"]
-                    if self._active_channel_idx < len(channels):
-                        for c_idx, ch in enumerate(root.children):
-                            if ch is channels[self._active_channel_idx]:
-                                self.client.set_channel_mute(c_idx, checked)
-                                break
+                    for path, node in root.find_all("INPUTSOURCE"):
+                        if int(node.props.get("inputId", -2)) == self.current_channel_src_id:
+                            self.client.set_property(path, "inputColour", argb_str, type_tag=VarType.STRING)
+                            break
+            self.channel_color_changed.emit(self.current_channel_src_id, hex_str)
 
-    def _on_ch_solo_toggled(self, checked: bool) -> None:
-        if not self._updating and self._active_channel_idx is not None:
-            with self.client.lock:
-                root = self.client.root
-                if root:
-                    channels = [c for c in root.children if c.type_name == "CHANNEL"]
-                    if self._active_channel_idx < len(channels):
-                        for c_idx, ch in enumerate(root.children):
-                            if ch is channels[self._active_channel_idx]:
-                                self.client.set_channel_solo(c_idx, checked)
-                                break
+    def _on_pan_changed(self, value: int) -> None:
+        self._update_pan_label(value)
+        # Convert -100..100 to 0.0..1.0
+        pan_val = (value + 100) / 200.0
+        if self.current_channel_pos_in_root is not None:
+            self.client.set_channel_pan(self.current_channel_pos_in_root, pan_val)
 
-    def _on_pan_changed(self, val: int) -> None:
-        self._update_pan_label(val)
-        if not self._updating and self._active_channel_idx is not None:
-            pan_val = (val / 100.0) + 0.5  # 0.0 to 1.0
-            with self.client.lock:
-                root = self.client.root
-                if root:
-                    channels = [c for c in root.children if c.type_name == "CHANNEL"]
-                    if self._active_channel_idx < len(channels):
-                        for c_idx, ch in enumerate(root.children):
-                            if ch is channels[self._active_channel_idx]:
-                                self.client.set_property([c_idx], "channelPan", pan_val, type_tag=VarType.FLOAT64)
-                                break
-
-    def _update_pan_label(self, val: int) -> None:
-        if val < 0:
-            self.lbl_pan_val.setText(f"{abs(val)}% L")
-        elif val > 0:
-            self.lbl_pan_val.setText(f"{val}% R")
+    def _update_pan_label(self, value: int) -> None:
+        if value == 0:
+            self.lbl_pan_val.setText("Center (0)")
+        elif value < 0:
+            self.lbl_pan_val.setText(f"L {abs(value)}%")
         else:
-            self.lbl_pan_val.setText("Center")
+            self.lbl_pan_val.setText(f"R {value}%")
 
-    def _on_fader_unity(self) -> None:
-        if self._active_channel_idx is not None:
-            self.client.set_channel_fader(self._active_channel_idx, 90)
+    def _on_unity_clicked(self) -> None:
+        if self.current_channel_pos_in_root is not None:
+            with self.client.lock:
+                root = self.client.root
+                ch_node = root.children[self.current_channel_pos_in_root] if (root and self.current_channel_pos_in_root < len(root.children)) else None
+                src_id = int(ch_node.props.get("channelInputSource", -1)) if ch_node else -1
 
-    # Pad handlers
-    def _on_pad_name_edited(self) -> None:
-        name = self.txt_pad_name.text().strip()
-        if name:
-            self._set_pad_prop("padName", name, VarType.STRING)
+            if src_id != -1:
+                mix_idx = src_id * 13 + 1
+                with self.client.lock:
+                    mix_pairs = [(i, c) for i, c in enumerate(self.client.root.children) if c.type_name == "MIX"]
+                    if mix_idx < len(mix_pairs):
+                        root_mix_pos = mix_pairs[mix_idx][0]
+                        # Unity gain is approx 0.716535 (~100/127)
+                        self.client.set_property([root_mix_pos], "mixLevelWithAnchor", "0.716535|0.716535", type_tag=VarType.STRING)
+
+    # --- Pad Handlers ---
+
+    def _get_current_pad_path(self) -> Optional[list[int]]:
+        if self.current_pad_idx is None:
+            return None
+        with self.client.lock:
+            root = self.client.root
+            if not root:
+                return None
+            pads_path = PathResolver.resolve_path(root, "SOUNDPADS") or [666]
+            pads_root = root.resolve_path(pads_path)
+            if not pads_root:
+                return None
+            for pos, p in enumerate(pads_root.children):
+                if p.props.get("padIdx") == self.current_pad_idx:
+                    return pads_path + [pos]
+        return None
+
+    def _on_pad_name_changed(self, text: str) -> None:
+        path = self._get_current_pad_path()
+        if path:
+            self.client.set_property(path, "padName", text, type_tag=VarType.STRING)
 
     def _on_pad_type_changed(self, index: int) -> None:
         ptype = self.cmb_pad_type.currentData()
         if ptype is not None:
-            self._set_pad_prop("padType", int(ptype), VarType.INT32)
-            if ptype == 2 and self._active_pad_idx is not None:
-                self.client.ensure_pad_effect_node(self._active_pad_idx)
-                self.fx_editor.setVisible(True)
-                self._load_fx_params(self._active_pad_idx)
-            else:
-                self.fx_editor.setVisible(False)
+            path = self._get_current_pad_path()
+            if path:
+                self.client.set_property(path, "padType", int(ptype), type_tag=VarType.INT32)
+                self.btn_fx.setVisible(ptype == 2)
+                self.btn_upload.setVisible(ptype == 1)
 
-    def _on_pad_color_picked(self, color_idx: int) -> None:
-        self._set_pad_prop("padColourIndex", color_idx, VarType.INT32)
+    def _on_pad_color_selected(self, color_idx: int, hex_str: str) -> None:
+        path = self._get_current_pad_path()
+        if path:
+            self.client.set_property(path, "padColourIndex", int(color_idx), type_tag=VarType.INT32)
 
     def _on_play_mode_changed(self, index: int) -> None:
         mode = self.cmb_play_mode.currentData()
         if mode is not None:
-            self._set_pad_prop("padPlayMode", int(mode), VarType.INT32)
+            path = self._get_current_pad_path()
+            if path:
+                self.client.set_property(path, "padPlayMode", int(mode), type_tag=VarType.INT32)
 
-    def _on_gain_changed(self, val: int) -> None:
-        self.lbl_gain_val.setText(f"{val:+.1f} dB")
-        if not self._updating:
-            self._set_pad_prop("padGain", float(val), VarType.FLOAT64)
+    def _on_loop_toggled(self, checked: bool) -> None:
+        path = self._get_current_pad_path()
+        if path:
+            self.client.set_property(path, "padLoop", checked, type_tag=VarType.BOOL_TRUE if checked else VarType.BOOL_FALSE)
 
-    def _set_pad_prop(self, prop_name: str, value: object, type_tag: int) -> None:
-        if self._updating or self._active_pad_idx is None:
+    def _on_replay_toggled(self, checked: bool) -> None:
+        path = self._get_current_pad_path()
+        if path:
+            self.client.set_property(path, "padReplay", checked, type_tag=VarType.BOOL_TRUE if checked else VarType.BOOL_FALSE)
+
+    def _on_gain_changed(self, value: int) -> None:
+        self.lbl_gain_val.setText(f"{value:+.1f} dB")
+        path = self._get_current_pad_path()
+        if path:
+            self.client.set_property(path, "padGain", float(value), type_tag=VarType.FLOAT64)
+
+    def _on_upload_clicked(self) -> None:
+        if self.current_pad_idx is None:
             return
 
-        with self.client.lock:
-            root = self.client.root
-            if not root:
-                return
-            pads_path = PathResolver.resolve_path(root, "SOUNDPADS")
-            pads_root = root.resolve_path(pads_path) if pads_path else None
-            if not pads_root:
-                return
-
-            child_pos = None
-            for pos, node in enumerate(pads_root.children):
-                if int(node.props.get("padIdx", -1)) == self._active_pad_idx:
-                    child_pos = pos
-                    break
-
-        if child_pos is None:
-            name = self.txt_pad_name.text().strip() or f"Pad {self._active_slot_in_bank or 1}"
-            child_pos = self.client.add_pad_node(self._active_pad_idx, name=name)
-
-        if pads_path:
-            target_path = pads_path + [child_pos]
-            self.client.set_property(target_path, prop_name, value, type_tag=type_tag)
-
-    def _load_fx_params(self, pad_idx: int) -> None:
-        with self.client.lock:
-            root = self.client.root
-            if not root:
-                return
-            fx_path = PathResolver.resolve_path(root, "PADEFFECTS")
-            fx_root = root.resolve_path(fx_path) if fx_path else None
-            if not fx_root:
-                return
-            for node in fx_root.children:
-                if int(node.props.get("padIdx", node.props.get("effectsIdx", -1))) == pad_idx:
-                    self.fx_editor.load_props(node.props)
-                    break
-
-    def _on_fx_property_changed(self, prop_name: str, val: object, type_tag: int) -> None:
-        if self._active_pad_idx is None:
-            return
-        with self.client.lock:
-            root = self.client.root
-            if not root:
-                return
-            fx_path = PathResolver.resolve_path(root, "PADEFFECTS")
-            fx_root = root.resolve_path(fx_path) if fx_path else None
-            if not fx_root:
-                return
-
-            fx_child_pos = None
-            for pos, node in enumerate(fx_root.children):
-                if int(node.props.get("padIdx", node.props.get("effectsIdx", -1))) == self._active_pad_idx:
-                    fx_child_pos = pos
-                    break
-
-        if fx_child_pos is not None and fx_path is not None:
-            target_path = fx_path + [fx_child_pos]
-            self.client.set_property(target_path, prop_name, val, type_tag=type_tag)
-
-    def _on_upload_audio(self) -> None:
-        if self._active_pad_idx is None:
-            return
         fpath, _ = QFileDialog.getOpenFileName(
             self,
-            "Select Audio File for Pad",
+            "Select Audio File for SMART Pad",
             "",
             "Audio Files (*.wav *.mp3 *.flac *.ogg *.m4a *.aac);;All Files (*)",
         )
-        if fpath:
-            self._start_upload(Path(fpath), self._active_pad_idx)
+        if not fpath:
+            return
 
-    def _start_upload(self, local_audio: Path, pad_idx: int) -> None:
+        pad_idx = self.current_pad_idx
+        pad_name = Path(fpath).stem
+
         def _worker() -> None:
             try:
-                mp = self.mount_mgr.enter_emmc_and_mount()
-                safe_stem = "".join(c if (c.isalnum() or c in "-_") else "_" for c in local_audio.stem).strip("_") or f"pad_{pad_idx + 1}"
-                target_filename = f"{safe_stem}.wav"
-                slot_num = pad_idx + 1
-                slot_dir = mp / "pads" / str(slot_num)
-                slot_dir.mkdir(parents=True, exist_ok=True)
-
-                for old in slot_dir.glob("*"):
-                    if old.is_file():
-                        old.unlink()
-
-                dst_wav = slot_dir / target_filename
-                prepare_wav_48k(local_audio, dst_wav)
-                self.mount_mgr.unmount_and_exit()
-
-                dev_path = f"/Application/emmc-data/pads/{slot_num}/{target_filename}"
-                with self.client.lock:
-                    root = self.client.root
-                    child_pos = None
-                    if root:
-                        pads_path = PathResolver.resolve_path(root, "SOUNDPADS")
-                        pads_root = root.resolve_path(pads_path) if pads_path else None
-                        if pads_root:
-                            for pos, p in enumerate(pads_root.children):
-                                if int(p.props.get("padIdx", -1)) == pad_idx:
-                                    child_pos = pos
-                                    break
-
-                if child_pos is None:
-                    self.client.add_pad_node(pad_idx, safe_stem, dev_path, pad_type=1)
-                else:
-                    path = pads_path + [child_pos]
-                    self.client.set_property(path, "padType", 1, type_tag=VarType.INT32)
-                    self.client.set_property(path, "padName", safe_stem, type_tag=VarType.STRING)
-                    self.client.set_property(path, "padFilePath", dev_path, type_tag=VarType.STRING)
-
-                QTimer.singleShot(0, lambda: QMessageBox.information(self, "Upload Complete", f"Successfully uploaded {target_filename} to Pad #{slot_num}!"))
+                dest_file = self.mount_mgr.upload_pad_audio(pad_idx, Path(fpath))
+                path = self._get_current_pad_path()
+                if path:
+                    self.client.set_property(path, "padFilePath", dest_file, type_tag=VarType.STRING)
+                    self.client.set_property(path, "padName", pad_name, type_tag=VarType.STRING)
             except Exception as exc:
-                QTimer.singleShot(0, lambda err=str(exc): QMessageBox.critical(self, "Upload Error", str(err)))
+                QMessageBox.critical(self, "Upload Error", f"Failed to upload audio:\n{exc}")
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_delete_pad(self) -> None:
-        if self._active_pad_idx is None:
+    def _on_open_fx_editor(self) -> None:
+        if self.current_pad_idx is None:
             return
+        dlg = VoiceFxEditorWidget(self.client, self.current_pad_idx, self)
+        dlg.exec()
+
+    def _on_delete_pad_clicked(self) -> None:
+        if self.current_pad_idx is None:
+            return
+
         res = QMessageBox.question(
             self,
             "Delete SMART Pad",
-            f"Are you sure you want to delete SMART Pad #{self._active_pad_idx + 1}?",
+            f"Are you sure you want to clear and delete SMART Pad #{self.current_pad_idx + 1}?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if res == QMessageBox.StandardButton.Yes:
-            with self.client.lock:
-                root = self.client.root
-                if not root:
-                    return
-                pads_path = PathResolver.resolve_path(root, "SOUNDPADS")
-                pads_root = root.resolve_path(pads_path) if pads_path else None
-                if not pads_root:
-                    return
-
-                child_pos = None
-                for pos, node in enumerate(pads_root.children):
-                    if int(node.props.get("padIdx", -1)) == self._active_pad_idx:
-                        child_pos = pos
-                        break
-
-            if child_pos is not None:
-                active_mp = self.mount_mgr.active_mount_path()
-                self.client.delete_pad_node(self._active_pad_idx, child_pos, mount_root=active_mp)
-                self.clear_selection()
+            self.client.remove_pad_node(self.current_pad_idx)
+            self.show_empty()
