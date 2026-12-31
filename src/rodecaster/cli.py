@@ -240,6 +240,13 @@ def cmd_install_rules(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_drain(args: argparse.Namespace) -> int:
+    """Internal helper: keeps HID endpoint polled until device is idle."""
+    from rodecaster.core.client import drain_hid_endpoint
+    drain_hid_endpoint(idle_timeout=1.2, max_duration=getattr(args, "timeout", 300.0))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="rodecaster",
@@ -288,6 +295,11 @@ def main() -> int:
     # Install Rules
     p_rules = subparsers.add_parser("install-rules", help="Install udev permissions rules for RØDECaster")
     p_rules.set_defaults(func=cmd_install_rules)
+
+    # Internal drain helper
+    p_drain = subparsers.add_parser("_drain", help=argparse.SUPPRESS)
+    p_drain.add_argument("--timeout", type=float, default=300.0)
+    p_drain.set_defaults(func=cmd_drain)
 
     args = parser.parse_args()
 

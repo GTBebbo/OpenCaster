@@ -45,6 +45,7 @@ class RodecasterClient:
 
         self.last_system_reply: Optional[bytes] = None
         self._pressed_pad_buttons: set[int] = set()
+        self._last_pad_triggered_time: float = 0.0
 
     @property
     def is_connected(self) -> bool:
@@ -88,7 +89,27 @@ class RodecasterClient:
             self.close()
             raise
 
-    def close(self) -> None:
+    def is_any_pad_playing(self) -> bool:
+        """Return True if any pad currently has padActive=True or padProgress > 0."""
+        with self.lock:
+            if not self.root:
+                return False
+            pads_path = PathResolver.resolve_path(self.root, "SOUNDPADS")
+            pads_root = self.root.resolve_path(pads_path) if pads_path else None
+            if not pads_root:
+                return False
+            for pad in pads_root.children:
+                if pad.props.get("padActive") is True:
+                    return True
+                try:
+                    prog = float(pad.props.get("padProgress", 0.0) or 0.0)
+                    if prog > 0.0:
+                        return True
+                except (ValueError, TypeError):
+                    pass
+            return False
+
+    def close(self, drain_if_playing: bool = True) -> None:
         """Disconnect and release USB handles."""
         # Safety: Release any held pad buttons before severing transport
         with self.lock:
@@ -106,6 +127,16 @@ class RodecasterClient:
                                 pass
                     self._pressed_pad_buttons.clear()
                     time.sleep(0.05)
+
+        # Check if we should spawn background drain to prevent hardware gadget freeze
+        should_drain = False
+        if drain_if_playing and self.transport.is_connected:
+            recently_triggered = (time.monotonic() - self._last_pad_triggered_time) < 1.5
+            if recently_triggered or self.is_any_pad_playing():
+                should_drain = True
+
+        if should_drain:
+            spawn_background_drain()
 
         self.transport.close()
         with self.lock:
@@ -274,6 +305,7 @@ class RodecasterClient:
             btn_path = phys_path + [pad_btn_indices[slot_idx]]
             self._pressed_pad_buttons.add(slot_idx)
 
+        self._last_pad_triggered_time = time.monotonic()
         self.set_property(btn_path, "padButtonPressed", True, type_tag=VarType.BOOL_TRUE)
 
         def _do_release() -> None:
@@ -299,20 +331,10 @@ class RodecasterClient:
         Synchronizes the console's active bank and triggers accurate playback.
         If sync=True, blocks until the pad release has been sent and acknowledged.
         """
+        self._last_pad_triggered_time = time.monotonic()
         with self.lock:
             if self.root is None:
                 return False
-
-            pads_path = PathResolver.resolve_path(self.root, "SOUNDPADS")
-            pads_root = self.root.resolve_path(pads_path) if pads_path else None
-            pad_node_path = None
-            pad_type = 1
-            if pads_root:
-                for pos, p in enumerate(pads_root.children):
-                    if p.props.get("padIdx") == pad_idx:
-                        pad_node_path = pads_path + [pos]
-                        pad_type = int(p.props.get("padType", 1))
-                        break
 
             gui_path = PathResolver.resolve_path(self.root, "GUI") or [7]
             gui_node = self.root.resolve_path(gui_path)
@@ -326,12 +348,7 @@ class RodecasterClient:
             self.set_selected_bank(target_bank)
             time.sleep(0.04)
 
-        # 2. If it's a sound pad, set padTransportReqSignal directly on the pad node
-        if pad_node_path and pad_type == 1:
-            req_sig = f"play_{time.time():.3f}"
-            self.set_property(pad_node_path, "padTransportReqSignal", req_sig, type_tag=VarType.STRING)
-
-        # 3. Pulse physical PADBUTTON for hardware engine & FX state
+        # 2. Pulse physical PADBUTTON for hardware engine & FX state
         return self.trigger_pad_button(target_slot, sync=sync)
 
     def ensure_pad_effect_node(self, pad_idx: int) -> Optional[int]:
@@ -778,3 +795,70 @@ class RodecasterClient:
                 cb()
             except Exception:
                 pass
+
+
+def drain_hid_endpoint(idle_timeout: float = 1.2, max_duration: float = 300.0) -> None:
+    """
+    Keep reading from the RØDECaster's HID endpoint until no packets have been
+    received for `idle_timeout` seconds or `max_duration` is exceeded.
+
+    This prevents the console firmware's USB gadget write buffer from blocking
+    when pads are playing on Linux if the main GUI/CLI application closes.
+    """
+    import hid
+    from rodecaster.core.schema import RODE_VID, VENDOR_USAGE_PAGE
+
+    dev_info = None
+    try:
+        for d in hid.enumerate(RODE_VID):
+            if d.get("usage_page") == VENDOR_USAGE_PAGE or d.get("interface_number") == 9:
+                dev_info = d
+                break
+    except Exception:
+        return
+
+    if not dev_info:
+        return
+
+    try:
+        dev = hid.Device(path=dev_info["path"])
+    except Exception:
+        return
+
+    start_time = time.monotonic()
+    last_pkt = time.monotonic()
+    timeout_ms = int(idle_timeout * 1000)
+    try:
+        while True:
+            pkt = dev.read(256, timeout=timeout_ms)
+            now = time.monotonic()
+            if pkt:
+                last_pkt = now
+            else:
+                if now - last_pkt >= idle_timeout:
+                    break
+            if now - start_time >= max_duration:
+                break
+    except Exception:
+        pass
+    finally:
+        try:
+            dev.close()
+        except Exception:
+            pass
+
+
+def spawn_background_drain(timeout: float = 300.0) -> None:
+    """Spawn a detached background process to drain HID packets until the device is idle."""
+    import subprocess
+    import sys
+    try:
+        subprocess.Popen(
+            [sys.executable, "-m", "rodecaster", "_drain", "--timeout", str(int(timeout))],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception:
+        pass

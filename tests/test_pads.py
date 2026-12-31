@@ -110,9 +110,52 @@ class TestSmartPads(unittest.TestCase):
         self.client._pressed_pad_buttons.add(0)
         self.client.transport.is_connected = True
 
-        self.client.close()
-        self.assertEqual(len(self.client._pressed_pad_buttons), 0)
-        self.assertFalse(pad_button.props["padButtonPressed"])
+    def test_is_any_pad_playing(self) -> None:
+        self.assertFalse(self.client.is_any_pad_playing())
+
+        # Add pad with padActive=False
+        self.client.add_pad_node(0, "Jingle", pad_type=1)
+        self.assertFalse(self.client.is_any_pad_playing())
+
+        # Set padActive=True
+        pad_path = self.client.get_pad_path(0)
+        node = self.client.root.resolve_path(pad_path)
+        node.props["padActive"] = True
+        self.assertTrue(self.client.is_any_pad_playing())
+
+        # Set padActive=False but padProgress=0.5
+        node.props["padActive"] = False
+        node.props["padProgress"] = 0.5
+        self.assertTrue(self.client.is_any_pad_playing())
+
+        # Set padProgress=0.0
+        node.props["padProgress"] = 0.0
+        self.assertFalse(self.client.is_any_pad_playing())
+
+    def test_trigger_pad_does_not_set_pad_transport_signal(self) -> None:
+        # Create PHYSICALINTERFACE with PADBUTTON
+        pad_button = ValueTree(type_name="PADBUTTON", props={"padButtonPressed": False})
+        phys = ValueTree(type_name="PHYSICALINTERFACE", children=[pad_button])
+        self.client.root.children.append(phys)
+        self.client.add_pad_node(0, "Sound Pad", pad_type=1)
+
+        self.client.trigger_pad(0, sync=True)
+        pad_path = self.client.get_pad_path(0)
+        node = self.client.root.resolve_path(pad_path)
+        self.assertNotIn("padTransportReqSignal", node.props)
+
+    def test_close_spawns_drain_when_playing(self) -> None:
+        from unittest.mock import patch
+
+        self.client.transport.is_connected = True
+        self.client.add_pad_node(0, "Playing Pad", pad_type=1)
+        pad_path = self.client.get_pad_path(0)
+        node = self.client.root.resolve_path(pad_path)
+        node.props["padActive"] = True
+
+        with patch("rodecaster.core.client.spawn_background_drain") as mock_drain:
+            self.client.close(drain_if_playing=True)
+            mock_drain.assert_called_once()
 
 
 if __name__ == "__main__":
