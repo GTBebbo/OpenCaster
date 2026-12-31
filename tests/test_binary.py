@@ -3,7 +3,7 @@ Unit tests for JUCE binary stream serialization, compressed integers, and juce::
 """
 
 import unittest
-from rodecaster.core.binary import JuceBinaryReader, JuceBinaryWriter, VarType
+from opencaster.core.binary import JuceBinaryReader, JuceBinaryWriter, VarType
 
 
 class TestBinarySerialization(unittest.TestCase):

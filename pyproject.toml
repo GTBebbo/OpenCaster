@@ -3,13 +3,13 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rodecaster"
+name = "opencaster"
 version = "1.0.0"
-description = "Professional Linux Companion App for RØDECaster Duo & Pro II"
+description = "Professional Open-Source Linux Companion App for RØDECaster Duo & Pro II"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [
-    { name = "RodeCasterLinux Contributors" }
+    { name = "Sam Bebbington" }
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.scripts]
-rodecaster = "rodecaster.cli:main"
+rodecaster = "opencaster.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

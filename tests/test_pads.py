@@ -5,9 +5,9 @@ Unit tests for SMART Pad operations, property schema, and renaming.
 from __future__ import annotations
 
 import unittest
-from rodecaster.core.client import RodecasterClient
-from rodecaster.core.tree import ValueTree
-from rodecaster.core.binary import VarType
+from opencaster.core.client import RodecasterClient
+from opencaster.core.tree import ValueTree
+from opencaster.core.binary import VarType
 
 
 class DummyTransport:
@@ -84,7 +84,7 @@ class TestSmartPads(unittest.TestCase):
         self.assertEqual(self.client.profile.pad_rows, 3)
 
     def test_profile_by_product_id(self) -> None:
-        from rodecaster.core.schema import (
+        from opencaster.core.schema import (
             RODE_PID_PRO,
             RODE_PID_PRO_II,
             RODE_PID_DUO,
@@ -196,7 +196,7 @@ class TestSmartPads(unittest.TestCase):
         node = self.client.root.resolve_path(pad_path)
         node.props["padActive"] = True
 
-        with patch("rodecaster.core.client.spawn_background_drain") as mock_drain:
+        with patch("opencaster.core.client.spawn_background_drain") as mock_drain:
             self.client.close(drain_if_playing=True)
             mock_drain.assert_called_once()
 

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=ØpenCaster Companion
+GenericName=Audio Mixer & SMART Pad Manager
+Comment=Configure, mix, and manage RØDECaster Duo and Pro II consoles on Linux
+Exec=opencaster gui
+Icon=opencaster
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Mixer;Recorder;
+Keywords=opencaster;rodecaster;audio;mixer;pads;rode;
+StartupWMClass=opencaster

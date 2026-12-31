@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# RØDECaster Linux Companion - One-Step User Installer
+# ØpenCaster Companion - One-Step User Installer
 # Sets up desktop application launcher, icon, udev permissions, and CLI command.
 # ==============================================================================
 
@@ -30,7 +30,7 @@ fi
 echo "[2/4] Installing application icon..."
 ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
 mkdir -p "$ICON_DIR"
-cp "$SCRIPT_DIR/desktop/rodecaster.svg" "$ICON_DIR/rodecaster.svg"
+cp "$SCRIPT_DIR/desktop/opencaster.svg" "$ICON_DIR/opencaster.svg"
 
 # 3. Install Desktop Application Launcher (.desktop file)
 echo "[3/4] Installing desktop application launcher..."
@@ -38,15 +38,15 @@ APPS_DIR="$HOME/.local/share/applications"
 mkdir -p "$APPS_DIR"
 
 # Ensure Exec line points to installed rodecaster binary or python module
-RODECASTER_BIN="$(command -v rodecaster 2>/dev/null || echo "$HOME/.local/bin/rodecaster")"
-if [[ ! -x "$RODECASTER_BIN" ]]; then
-    RODECASTER_EXEC="python3 -m rodecaster gui"
+OPENCASTER_BIN="$(command -v opencaster 2>/dev/null || echo "$HOME/.local/bin/opencaster")"
+if [[ ! -x "$OPENCASTER_BIN" ]]; then
+    OPENCASTER_EXEC="python3 -m opencaster gui"
 else
-    RODECASTER_EXEC="$RODECASTER_BIN gui"
+    OPENCASTER_EXEC="$OPENCASTER_BIN gui"
 fi
 
-sed "s|^Exec=.*|Exec=$RODECASTER_EXEC|" "$SCRIPT_DIR/desktop/rodecaster.desktop" > "$APPS_DIR/rodecaster.desktop"
-chmod +x "$APPS_DIR/rodecaster.desktop"
+sed "s|^Exec=.*|Exec=$OPENCASTER_EXEC|" "$SCRIPT_DIR/desktop/opencaster.desktop" > "$APPS_DIR/opencaster.desktop"
+chmod +x "$APPS_DIR/opencaster.desktop"
 
 if command -v update-desktop-database &>/dev/null; then
     update-desktop-database "$APPS_DIR" 2>/dev/null || true
@@ -72,7 +72,7 @@ fi
 echo ""
 echo "============================================================"
 echo "  Installation Complete!"
-echo "  You can now launch 'RØDECaster Companion' directly from"
+echo "  You can now launch 'ØpenCaster Companion' directly from"
 echo "  your desktop application menu or by running:"
-echo "    rodecaster"
+echo "    opencaster"
 echo "============================================================"

@@ -3,8 +3,8 @@ Unit tests for ValueTree serialization, deserialization, path resolution, and tr
 """
 
 import unittest
-from rodecaster.core.binary import JuceBinaryReader, JuceBinaryWriter, VarType
-from rodecaster.core.tree import ValueTree
+from opencaster.core.binary import JuceBinaryReader, JuceBinaryWriter, VarType
+from opencaster.core.tree import ValueTree
 
 
 class TestValueTree(unittest.TestCase):

@@ -6,9 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from rodecaster.core.client import RodecasterClient
-from rodecaster.core.presets import export_preset, import_preset
-from rodecaster.core.tree import ValueTree
+from opencaster.core.client import RodecasterClient
+from opencaster.core.presets import export_preset, import_preset
+from opencaster.core.tree import ValueTree
 
 
 class TestPresets(unittest.TestCase):

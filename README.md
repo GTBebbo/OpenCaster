@@ -1,4 +1,4 @@
-# RØDECaster Linux Companion
+# ØpenCaster - A RØDECaster Linux Companion App
 
 A professional Linux control, mixing, and configuration companion application for the **RØDECaster Duo** and **RØDECaster Pro II**.
 
@@ -89,8 +89,8 @@ sudo pacman -S python python-pip ffmpeg
 Clone the repository and run the automated installer:
 
 ```bash
-git clone -b feature/companion-app https://github.com/GTBebbo/RodeCasterLinux.git
-cd RodeCasterLinux
+git clone https://github.com/GTBebbo/OpenCaster.git
+cd OpenCaster
 ./install.sh
 ```
 
@@ -105,8 +105,8 @@ The installer script automatically:
 
 1. **Clone the repository:**
    ```bash
-   git clone -b feature/companion-app https://github.com/GTBebbo/RodeCasterLinux.git
-   cd RodeCasterLinux
+   git clone https://github.com/GTBebbo/OpenCaster.git
+   cd OpenCaster
    ```
 
 2. **Install Python package:**

@@ -27,8 +27,8 @@ Thank you for your interest in contributing to the **RØDECaster Linux Companion
 
 1. **Clone the repository:**
    ```bash
-   git clone -b feature/companion-app https://github.com/GTBebbo/RodeCasterLinux.git
-   cd RodeCasterLinux
+   git clone -b feature/companion-app https://github.com/GTBebbo/OpenCaster.git
+   cd OpenCaster
    ```
 
 2. **Install in editable mode:**
