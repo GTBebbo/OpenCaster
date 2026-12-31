@@ -10,7 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 echo "============================================================"
-echo "    Installing RØDECaster Linux Companion"
+echo "    Installing ØpenCaster Companion"
 echo "============================================================"
 
 # 1. Install Python package in editable / user mode
@@ -37,7 +37,7 @@ echo "[3/4] Installing desktop application launcher..."
 APPS_DIR="$HOME/.local/share/applications"
 mkdir -p "$APPS_DIR"
 
-# Ensure Exec line points to installed rodecaster binary or python module
+# Ensure Exec line points to installed opencaster binary or python module
 OPENCASTER_BIN="$(command -v opencaster 2>/dev/null || echo "$HOME/.local/bin/opencaster")"
 if [[ ! -x "$OPENCASTER_BIN" ]]; then
     OPENCASTER_EXEC="python3 -m opencaster gui"

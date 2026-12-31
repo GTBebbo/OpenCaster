@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.scripts]
-rodecaster = "opencaster.cli:main"
+opencaster = "opencaster.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
