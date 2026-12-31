@@ -12,11 +12,11 @@ Control software (such as RØDE Central or a Linux client) communicates with the
 
 To connect to the console in normal operating mode, open the vendor-defined HID interface matching the parameters below:
 
-Attribute	RØDECaster Duo	RØDECaster Pro II	Notes
+Attribute	RØDECaster Duo	RØDECaster Pro II / Pro	Notes
 USB Vendor ID (VID)
 	0x19F7	0x19F7	RØDE Microphones
 USB Product ID (PID)
-	0x0079	0x005C / 0x005D	Normal composite USB Audio + HID mode
+	0x0079 / 0x0050 / 0x0093 / 0x0095	0x0030 / 0x005C / 0x005D	Normal composite USB Audio + HID modes (0x0030: Pro/Pro II)
 HID Usage Page
 	0xFF00	0xFF00	Vendor-defined usage page
 USB Interface Number

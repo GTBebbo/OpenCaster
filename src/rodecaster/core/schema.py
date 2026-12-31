@@ -14,10 +14,29 @@ from rodecaster.core.tree import ValueTree
 
 # USB Identifiers
 RODE_VID = 0x19F7
-RODE_PID_DUO = 0x0079
-RODE_PID_PRO_II = 0x005C
-RODE_PID_PRO_II_ALT = 0x005D
-RODE_PID_SD_STORAGE = 0x004F
+RODE_PID_PRO = 0x0030            # RØDECaster Pro / Pro II USB mode
+RODE_PID_PRO_II = 0x005C         # RØDECaster Pro II (Default mode)
+RODE_PID_PRO_II_ALT = 0x005D     # RØDECaster Pro II (Alternate routing mode)
+RODE_PID_DUO = 0x0079            # RØDECaster Duo (Extend Stereo)
+RODE_PID_DUO_STEREO = 0x0050     # RØDECaster Duo (Stereo mode)
+RODE_PID_DUO_MULTI = 0x0093      # RØDECaster Duo (Multitrack mode)
+RODE_PID_DUO_EXT_MULTI = 0x0095  # RØDECaster Duo (Extend Multi mode)
+RODE_PID_SYNC = 0x008E           # RØDECaster Sync
+RODE_PID_SD_STORAGE = 0x004F     # RØDECaster Mass Storage Mode
+
+# Set of all known RØDECaster Product IDs
+RODE_KNOWN_PIDS: set[int] = {
+    RODE_PID_PRO,
+    RODE_PID_PRO_II,
+    RODE_PID_PRO_II_ALT,
+    RODE_PID_DUO,
+    RODE_PID_DUO_STEREO,
+    RODE_PID_DUO_MULTI,
+    RODE_PID_DUO_EXT_MULTI,
+    RODE_PID_SYNC,
+    RODE_PID_SD_STORAGE,
+}
+
 VENDOR_USAGE_PAGE = 0xFF00
 HANDSHAKE_MAGIC = bytes([0xAD, 0x10, 0xA7, 0xB0])
 
@@ -138,8 +157,15 @@ PROFILE_PRO_II = DeviceProfile(
 
 
 def get_profile(board_type: int) -> DeviceProfile:
-    """Return device profile based on boardType (1=Duo, 0=Pro II)."""
+    """Return device profile based on boardType (1=Duo, 0=Pro II / Pro)."""
     return PROFILE_DUO if board_type == 1 else PROFILE_PRO_II
+
+
+def get_profile_by_pid(product_id: int) -> DeviceProfile:
+    """Return device profile inferred from USB Product ID."""
+    if product_id in (RODE_PID_PRO, RODE_PID_PRO_II, RODE_PID_PRO_II_ALT):
+        return PROFILE_PRO_II
+    return PROFILE_DUO
 
 
 class PathResolver:

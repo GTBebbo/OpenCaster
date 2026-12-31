@@ -17,7 +17,11 @@ from rodecaster.core.binary import JuceBinaryReader, JuceBinaryWriter, VarType
 from rodecaster.core.schema import (
     DeviceProfile,
     PathResolver,
+    RODE_KNOWN_PIDS,
+    RODE_VID,
+    VENDOR_USAGE_PAGE,
     get_profile,
+    get_profile_by_pid,
 )
 from rodecaster.core.transport import HidTransport
 from rodecaster.core.tree import SyncOpcode, ValueTree
@@ -54,12 +58,16 @@ class RodecasterClient:
     @property
     def profile(self) -> DeviceProfile:
         with self.lock:
-            board_type = 1
             if self.root:
                 sys_node = self.get_system_node()
-                if sys_node:
-                    board_type = int(sys_node.props.get("boardType", 1))
-            return get_profile(board_type)
+                if sys_node and "boardType" in sys_node.props:
+                    return get_profile(int(sys_node.props["boardType"]))
+            device_info = getattr(self.transport, "device_info", None)
+            if device_info:
+                pid = device_info.get("product_id")
+                if pid is not None:
+                    return get_profile_by_pid(pid)
+            return get_profile(1)
 
     @property
     def board_type(self) -> int:
@@ -810,10 +818,19 @@ def drain_hid_endpoint(idle_timeout: float = 1.2, max_duration: float = 300.0) -
 
     dev_info = None
     try:
-        for d in hid.enumerate(RODE_VID):
-            if d.get("usage_page") == VENDOR_USAGE_PAGE or d.get("interface_number") == 9:
+        devices = hid.enumerate(RODE_VID)
+        # Prioritize known RØDECaster models (Duo, Pro II, Pro 0x0030)
+        for d in devices:
+            if d.get("product_id") in RODE_KNOWN_PIDS and (
+                d.get("usage_page") == VENDOR_USAGE_PAGE or d.get("interface_number") == 9
+            ):
                 dev_info = d
                 break
+        if not dev_info:
+            for d in devices:
+                if d.get("usage_page") == VENDOR_USAGE_PAGE or d.get("interface_number") == 9:
+                    dev_info = d
+                    break
     except Exception:
         return
 

@@ -14,6 +14,7 @@ class DummyTransport:
     def __init__(self) -> None:
         self.sent_payloads: list[bytes] = []
         self.is_connected = False
+        self.device_info = None
 
     def send_sync_payload(self, data: bytes) -> bool:
         self.sent_payloads.append(data)
@@ -81,6 +82,48 @@ class TestSmartPads(unittest.TestCase):
         self.assertEqual(self.client.profile.model_name, "RØDECaster Duo")
         self.assertEqual(self.client.profile.pad_cols, 2)
         self.assertEqual(self.client.profile.pad_rows, 3)
+
+    def test_profile_by_product_id(self) -> None:
+        from rodecaster.core.schema import (
+            RODE_PID_PRO,
+            RODE_PID_PRO_II,
+            RODE_PID_DUO,
+            RODE_KNOWN_PIDS,
+            get_profile_by_pid,
+        )
+
+        self.assertIn(0x0030, RODE_KNOWN_PIDS)
+        self.assertIn(RODE_PID_PRO, RODE_KNOWN_PIDS)
+        self.assertEqual(RODE_PID_PRO, 0x0030)
+
+        # 0x0030 should map to Pro II profile (8 pads, 6 physical faders)
+        pro_profile = get_profile_by_pid(0x0030)
+        self.assertEqual(pro_profile.board_type, 0)
+        self.assertEqual(pro_profile.model_name, "RØDECaster Pro II")
+        self.assertEqual(pro_profile.pad_cols, 4)
+        self.assertEqual(pro_profile.pad_rows, 2)
+        self.assertEqual(pro_profile.physical_faders, 6)
+
+        # 0x005C should also map to Pro II
+        pro2_profile = get_profile_by_pid(RODE_PID_PRO_II)
+        self.assertEqual(pro2_profile.board_type, 0)
+
+        # 0x0079 should map to Duo
+        duo_profile = get_profile_by_pid(RODE_PID_DUO)
+        self.assertEqual(duo_profile.board_type, 1)
+        self.assertEqual(duo_profile.model_name, "RØDECaster Duo")
+
+    def test_client_infers_profile_from_transport_device_info(self) -> None:
+        # Create client without root tree
+        client = RodecasterClient()
+        client.root = None
+        client.transport.device_info = {"product_id": 0x0030}
+        self.assertEqual(client.profile.board_type, 0)
+        self.assertEqual(client.profile.model_name, "RØDECaster Pro II")
+
+        client.transport.device_info = {"product_id": 0x0079}
+        self.assertEqual(client.profile.board_type, 1)
+        self.assertEqual(client.profile.model_name, "RØDECaster Duo")
 
     def test_remove_pad_node(self) -> None:
         self.client.add_pad_node(3, "To Delete")

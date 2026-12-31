@@ -46,13 +46,14 @@ Provides a unified desktop studio GUI replicating the physical console surface, 
 
 ## Tested Hardware & Device Matrix
 
-| Device | Firmware | Status | Faders (Phys / Virt) | Pads Layout | Headphone Pots |
+| Device | USB Product ID (PID) | Status | Faders (Phys / Virt) | Pads Layout | Headphone Pots |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **RØDECaster Duo** | `1.7.3` | **Verified & Fully Tested** | 4 Physical + 3 Virtual | 2 × 3 (6 per bank, up to 7 banks) | 2 Rotary Pots |
-| **RØDECaster Pro II** | Any | **Profile Supported** (Needs feedback!) | 6 Physical + 3 Virtual | 4 × 2 (8 per bank, up to 8 banks) | 4 Rotary Pots |
+| **RØDECaster Duo** | `0x0079`, `0x0050`, `0x0093`, `0x0095` | **Verified & Fully Tested** | 4 Physical + 3 Virtual | 2 × 3 (6 per bank, up to 7 banks) | 2 Rotary Pots |
+| **RØDECaster Pro II** | `0x0030`, `0x005C`, `0x005D` | **Profile Supported** (Needs feedback!) | 6 Physical + 3 Virtual | 4 × 2 (8 per bank, up to 8 banks) | 4 Rotary Pots |
+| **RØDECaster Pro** (Original) | `0x0030` | **Experimental** (Detection Supported) | Hardware Dependent | 8 Pads | Hardware Dependent |
 
 > [!NOTE]
-> If you have a **RØDECaster Pro II** or are running different firmware versions, please test the application and let us know your results! See [Contributing & Feedback](#contributing--feedback).
+> If you have a **RØDECaster Pro II** or original **RØDECaster Pro** (`0x0030`), please test the application and let us know your results! See [Contributing & Feedback](#contributing--feedback).
 
 ---
 

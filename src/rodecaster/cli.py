@@ -217,7 +217,7 @@ def cmd_install_rules(args: argparse.Namespace) -> int:
     if not rule_src.is_file():
         # Fallback inline rule
         content = (
-            '# RØDECaster Duo and Pro II vendor HID interface rules\n'
+            '# RØDECaster Duo, Pro II, and Pro vendor HID interface rules (VID: 0x19F7)\n'
             'SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", MODE="0666", TAG+="uaccess"\n'
             'SUBSYSTEM=="usb", ATTRS{idVendor}=="19f7", MODE="0666", TAG+="uaccess"\n'
         )

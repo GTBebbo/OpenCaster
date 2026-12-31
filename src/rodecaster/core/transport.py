@@ -13,7 +13,7 @@ import time
 from typing import Any, Callable, Optional
 import hid
 
-from rodecaster.core.schema import HANDSHAKE_MAGIC, RODE_VID, VENDOR_USAGE_PAGE
+from rodecaster.core.schema import HANDSHAKE_MAGIC, RODE_KNOWN_PIDS, RODE_VID, VENDOR_USAGE_PAGE
 
 
 class HidTransportError(Exception):
@@ -29,16 +29,29 @@ class HidDeviceNotFoundError(HidTransportError):
 def discover_rodecaster() -> dict[str, Any]:
     """
     Search connected USB devices for a RØDECaster vendor HID interface.
-    Prioritizes Usage Page 0xFF00, falling back to interface number 9.
+    Prioritizes known RØDECaster PIDs (Duo, Pro II, Pro 0x0030) and Usage Page 0xFF00,
+    falling back to interface number 9.
     """
     devices = hid.enumerate(RODE_VID)
     if not devices:
         raise HidDeviceNotFoundError("No RØDE USB devices detected. Check connection and power.")
 
+    # 1. First priority: Known RØDECaster PID + VENDOR_USAGE_PAGE (0xFF00)
+    for info in devices:
+        if info.get("product_id") in RODE_KNOWN_PIDS and info.get("usage_page") == VENDOR_USAGE_PAGE:
+            return info
+
+    # 2. Second priority: Any RØDE device with VENDOR_USAGE_PAGE (0xFF00)
     for info in devices:
         if info.get("usage_page") == VENDOR_USAGE_PAGE:
             return info
 
+    # 3. Third priority: Known RØDECaster PID + interface number 9
+    for info in devices:
+        if info.get("product_id") in RODE_KNOWN_PIDS and info.get("interface_number") == 9:
+            return info
+
+    # 4. Fallback: Any RØDE device with interface number 9
     for info in devices:
         if info.get("interface_number") == 9:
             return info
