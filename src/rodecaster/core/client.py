@@ -59,6 +59,10 @@ class RodecasterClient:
                     board_type = int(sys_node.props.get("boardType", 1))
             return get_profile(board_type)
 
+    @property
+    def board_type(self) -> int:
+        return self.profile.board_type
+
     def connect(self, timeout: float = 6.0) -> None:
         """Connect to console and block until initial SyncTree fullSync arrives."""
         self.transport.open(
@@ -375,13 +379,29 @@ class RodecasterClient:
         self.transport.send_sync_payload(writer.to_bytes())
         return insert_idx
 
-    def add_pad_node(
-        self,
-        pad_idx: int,
-        name: str,
-        file_path: str = "",
-        pad_type: int = 1,
-    ) -> int:
+    def get_pad_path(self, pad_idx: int) -> Optional[list[int]]:
+        """Resolve the SyncTree path [SOUNDPADS, child_index] for a given padIdx."""
+        with self.lock:
+            if not self.root:
+                return None
+            pads_path = PathResolver.resolve_path(self.root, "SOUNDPADS") or [666]
+            pads_root = self.root.resolve_path(pads_path)
+            if not pads_root:
+                return None
+            for pos, p in enumerate(pads_root.children):
+                if int(p.props.get("padIdx", -1)) == pad_idx:
+                    return pads_path + [pos]
+        return None
+
+    def rename_pad(self, pad_idx: int, new_name: str) -> None:
+        """Rename a pad, creating it if it does not already exist."""
+        path = self.get_pad_path(pad_idx)
+        if path:
+            self.set_property(path, "padName", new_name, type_tag=VarType.STRING)
+        else:
+            self.add_pad_node(pad_idx, new_name)
+
+    def add_pad_node(self, pad_idx: int, name: str, file_path: str = "", pad_type: int = 1) -> int:
         """Create and register a new SMART Pad node in SyncTree (Opcode 0x03)."""
         with self.lock:
             assert self.root is not None
@@ -403,46 +423,110 @@ class RodecasterClient:
 
             insert_idx = len(pads_root.children)
 
+            # Complete set of 42 properties ensuring firmware runtime recognizes and allows mutations
+            props = {
+                "padColourIndex": pad_idx % 12,
+                "padActive": False,
+                "padLoop": False,
+                "padReplay": True,
+                "padType": pad_type,
+                "padName": name,
+                "padProgress": 0.0,
+                "padFilePath": file_path,
+                "padPlayMode": 0,
+                "padEnvStart": 0.0,
+                "padEnvFadeIn": 0.0,
+                "padEnvFadeOut": 1.0,
+                "padEnvStop": 1.0,
+                "padMixerMode": 0,
+                "padMixerTriggerMode": 0,
+                "padMixerCensorCustom": False,
+                "padMixerCensorFilePath": "",
+                "padMixerFadeInSeconds": 0.0,
+                "padMixerFadeOutSeconds": 0.0,
+                "padMixerFadeExcludeHost": False,
+                "padMixerBackChannelMic2": False,
+                "padMixerBackChannelMic3": False,
+                "padMixerBackChannelMic4": False,
+                "padMixerBackChannelUsb1Comms": False,
+                "padMixerBackChannelUsb2Main": False,
+                "padMixerBackChannelBluetooth": False,
+                "padMixerBackChannelCallMe1": False,
+                "padMixerBackChannelCallMe2": False,
+                "padMixerBackChannelCallMe3": False,
+                "padRCVSyncPadType": 0,
+                "padEffectInput": 0,
+                "padEffectTriggerMode": 0,
+                "padSIPPhoneBookEntry": 0,
+                "padSIPCallSlot": 0,
+                "padSIPFlashState": 0,
+                "padSIPQdLock": False,
+                "padTriggerMode": 1,
+                "padTriggerSend": 2,
+                "padTriggerType": 0,
+                "padTriggerCustom": False,
+                "padTriggerControl": pad_idx,
+                "padTriggerChannel": 1,
+                "padTriggerOn": 127,
+                "padTriggerOff": 0,
+                "padIsInternal": False,
+                "padGain": 0.0,
+                "padIdx": pad_idx,
+            }
+            prop_types = {
+                "padColourIndex": VarType.INT32,
+                "padActive": VarType.BOOL_FALSE,
+                "padLoop": VarType.BOOL_FALSE,
+                "padReplay": VarType.BOOL_TRUE,
+                "padType": VarType.INT32,
+                "padName": VarType.STRING,
+                "padProgress": VarType.FLOAT64,
+                "padFilePath": VarType.STRING,
+                "padPlayMode": VarType.INT32,
+                "padEnvStart": VarType.FLOAT64,
+                "padEnvFadeIn": VarType.FLOAT64,
+                "padEnvFadeOut": VarType.FLOAT64,
+                "padEnvStop": VarType.FLOAT64,
+                "padMixerMode": VarType.INT32,
+                "padMixerTriggerMode": VarType.INT32,
+                "padMixerCensorCustom": VarType.BOOL_FALSE,
+                "padMixerCensorFilePath": VarType.STRING,
+                "padMixerFadeInSeconds": VarType.FLOAT64,
+                "padMixerFadeOutSeconds": VarType.FLOAT64,
+                "padMixerFadeExcludeHost": VarType.BOOL_FALSE,
+                "padMixerBackChannelMic2": VarType.BOOL_FALSE,
+                "padMixerBackChannelMic3": VarType.BOOL_FALSE,
+                "padMixerBackChannelMic4": VarType.BOOL_FALSE,
+                "padMixerBackChannelUsb1Comms": VarType.BOOL_FALSE,
+                "padMixerBackChannelUsb2Main": VarType.BOOL_FALSE,
+                "padMixerBackChannelBluetooth": VarType.BOOL_FALSE,
+                "padMixerBackChannelCallMe1": VarType.BOOL_FALSE,
+                "padMixerBackChannelCallMe2": VarType.BOOL_FALSE,
+                "padMixerBackChannelCallMe3": VarType.BOOL_FALSE,
+                "padRCVSyncPadType": VarType.INT32,
+                "padEffectInput": VarType.INT32,
+                "padEffectTriggerMode": VarType.INT32,
+                "padSIPPhoneBookEntry": VarType.INT32,
+                "padSIPCallSlot": VarType.INT32,
+                "padSIPFlashState": VarType.INT32,
+                "padSIPQdLock": VarType.BOOL_FALSE,
+                "padTriggerMode": VarType.INT32,
+                "padTriggerSend": VarType.INT32,
+                "padTriggerType": VarType.INT32,
+                "padTriggerCustom": VarType.BOOL_FALSE,
+                "padTriggerControl": VarType.INT32,
+                "padTriggerChannel": VarType.INT32,
+                "padTriggerOn": VarType.INT32,
+                "padTriggerOff": VarType.INT32,
+                "padIsInternal": VarType.BOOL_FALSE,
+                "padGain": VarType.FLOAT64,
+                "padIdx": VarType.INT32,
+            }
+
             new_node = ValueTree(
                 type_name="PAD",
-                props={
-                    "padColourIndex": pad_idx % 12,
-                    "padActive": False,
-                    "padLoop": False,
-                    "padReplay": True,
-                    "padType": pad_type,
-                    "padName": name,
-                    "padProgress": 0.0,
-                    "padFilePath": file_path,
-                    "padPlayMode": 0,
-                    "padEnvStart": 0.0,
-                    "padEnvFadeIn": 0.0,
-                    "padEnvFadeOut": 1.0,
-                    "padEnvStop": 1.0,
-                    "padMixerMode": 0,
-                    "padMixerTriggerMode": 0,
-                    "padGain": 0.0,
-                    "padIdx": pad_idx,
-                },
-                prop_types={
-                    "padColourIndex": VarType.INT32,
-                    "padActive": VarType.BOOL_FALSE,
-                    "padLoop": VarType.BOOL_FALSE,
-                    "padReplay": VarType.BOOL_TRUE,
-                    "padType": VarType.INT32,
-                    "padName": VarType.STRING,
-                    "padProgress": VarType.FLOAT64,
-                    "padFilePath": VarType.STRING,
-                    "padPlayMode": VarType.INT32,
-                    "padEnvStart": VarType.FLOAT64,
-                    "padEnvFadeIn": VarType.FLOAT64,
-                    "padEnvFadeOut": VarType.FLOAT64,
-                    "padEnvStop": VarType.FLOAT64,
-                    "padMixerMode": VarType.INT32,
-                    "padMixerTriggerMode": VarType.INT32,
-                    "padGain": VarType.FLOAT64,
-                    "padIdx": VarType.INT32,
-                },
+                props=props,
+                prop_types=prop_types,
             )
             pads_root.children.insert(insert_idx, new_node)
 

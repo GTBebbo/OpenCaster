@@ -109,9 +109,9 @@ class MainWindow(QMainWindow):
         self.mount_mgr = TransferMountManager(client)
 
         self.setWindowTitle("RØDECaster Companion")
-        self.resize(1260, 890)
-        # Prevent window from being too short to display all pads (Point 2)
-        self.setMinimumSize(1120, 800)
+        self.resize(1260, 920)
+        # Prevent window from being too short to display all pads
+        self.setMinimumSize(1120, 830)
         self.setStyleSheet(STUDIO_STYLESHEET)
 
         # State tracking
@@ -233,11 +233,45 @@ class MainWindow(QMainWindow):
         )
         v_brand.addWidget(lbl_app)
 
+        # Status row with status label and Re-check Device button
+        h_status = QHBoxLayout()
+        h_status.setSpacing(10)
+        h_status.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
         self.lbl_status = QLabel("● Connecting to RØDECaster...")
         self.lbl_status.setStyleSheet(
             f"color: {TEXT_MUTED}; font-weight: 600; font-size: 11px; border: none; background: transparent;"
         )
-        v_brand.addWidget(self.lbl_status)
+        h_status.addWidget(self.lbl_status)
+
+        self.btn_recheck = QPushButton("Re-check Device")
+        self.btn_recheck.setFixedHeight(22)
+        self.btn_recheck.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_recheck.setStyleSheet(
+            f"""
+            QPushButton {{
+                background-color: {BG_INPUT};
+                color: {ACCENT_CYAN};
+                border: 1px solid {ACCENT_CYAN};
+                border-radius: 4px;
+                padding: 1px 8px;
+                font-size: 10px;
+                font-weight: 700;
+            }}
+            QPushButton:hover {{
+                background-color: {BG_HOVER};
+            }}
+            QPushButton:disabled {{
+                color: {TEXT_MUTED};
+                border-color: {BORDER_SUBTLE};
+            }}
+            """
+        )
+        self.btn_recheck.setVisible(False)
+        self.btn_recheck.clicked.connect(self._on_recheck_device_clicked)
+        h_status.addWidget(self.btn_recheck)
+
+        v_brand.addLayout(h_status)
         h_layout.addLayout(v_brand)
 
         h_layout.addStretch()
@@ -333,21 +367,27 @@ class MainWindow(QMainWindow):
         bar_submix.addStretch()
         lay_mixer.addLayout(bar_submix)
 
-        # Channel Strips Scroll Area
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
+        # Channel Strips Scroll Area (Both horizontal and fallback vertical scrolling supported)
+        self.strips_scroll = QScrollArea()
+        self.strips_scroll.setWidgetResizable(True)
+        self.strips_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.strips_scroll.setStyleSheet("background: transparent;")
+        self.strips_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.strips_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.strips_scroll.setMinimumHeight(260)
 
-        strips_widget = QWidget()
-        self.strips_layout = QHBoxLayout(strips_widget)
+        self.strips_widget = QWidget()
+        self.strips_widget.setMinimumHeight(380)
+        self.strips_layout = QHBoxLayout(self.strips_widget)
         self.strips_layout.setContentsMargins(0, 0, 0, 16)
         self.strips_layout.setSpacing(10)
         self.strips_layout.setAlignment(Qt.AlignmentFlag.AlignLeft)
 
-        scroll.setWidget(strips_widget)
-        lay_mixer.addWidget(scroll, 1)
-        lay.addWidget(grp_mixer, 1)
+        self.strips_scroll.setWidget(self.strips_widget)
+        lay_mixer.addWidget(self.strips_scroll, 1)
+
+        self.grp_mixer = grp_mixer
+        lay.addWidget(self.grp_mixer, 1)
 
         # --- Bottom Half: Contextual Inspector (Single-column layout) ---
         self.inspector = ContextualInspector(self.client, self)
@@ -421,7 +461,8 @@ class MainWindow(QMainWindow):
 
         lay_pads.addWidget(pag_container)
 
-        lay.addWidget(grp_pads, 1)
+        self.grp_pads = grp_pads
+        lay.addWidget(self.grp_pads, 1)
         return widget
 
     # --- Build UI Components ---
@@ -571,18 +612,84 @@ class MainWindow(QMainWindow):
             self.bank_btn_group.addButton(btn, b)
             self.bank_btn_layout.addWidget(btn)
 
+    def _set_controls_enabled(self, enabled: bool) -> None:
+        """Enable or grey out editable UI controls depending on connection status."""
+        if hasattr(self, "grp_mixer"):
+            self.grp_mixer.setEnabled(enabled)
+        if hasattr(self, "grp_pads"):
+            self.grp_pads.setEnabled(enabled)
+        if hasattr(self, "inspector"):
+            self.inspector.setEnabled(enabled)
+        if hasattr(self, "btn_master_mute"):
+            self.btn_master_mute.setEnabled(enabled)
+        if hasattr(self, "cmb_submix"):
+            self.cmb_submix.setEnabled(enabled)
+        for pot in self.pots:
+            pot.setEnabled(enabled)
+
+    def _on_recheck_device_clicked(self) -> None:
+        """Attempt to detect and reconnect to the RØDECaster."""
+        self.btn_recheck.setEnabled(False)
+        self.btn_recheck.setText("Checking...")
+        self.lbl_status.setText("● Searching for RØDECaster...")
+        self.lbl_status.setStyleSheet(
+            f"color: {ACCENT_CYAN}; font-weight: 600; font-size: 11px; border: none; background: transparent;"
+        )
+
+        def _worker() -> None:
+            ok = False
+            try:
+                ok = self.client.connect(timeout=2.0)
+            except Exception:
+                ok = False
+
+            def _on_done() -> None:
+                self.btn_recheck.setEnabled(True)
+                self.btn_recheck.setText("Re-check Device")
+                if ok and self.client.is_connected:
+                    self.lbl_status.setText(
+                        f"● Connected: {self.client.system_name} (FW {self.client.firmware_version})"
+                    )
+                    self.lbl_status.setStyleSheet(
+                        f"color: {ACCENT_GREEN}; font-weight: 600; font-size: 11px; border: none; background: transparent;"
+                    )
+                    self.btn_recheck.setVisible(False)
+                    self._set_controls_enabled(True)
+                    self._build_channel_strips()
+                    self._build_pots()
+                    self._build_pad_grid()
+                else:
+                    self.lbl_status.setText("● Offline (Device not detected)")
+                    self.lbl_status.setStyleSheet(
+                        f"color: {ACCENT_RED}; font-weight: 600; font-size: 11px; border: none; background: transparent;"
+                    )
+                    self.btn_recheck.setVisible(True)
+                    self._set_controls_enabled(False)
+
+            QTimer.singleShot(0, _on_done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     # --- Live Refresh Loop ---
 
     def _on_tick(self) -> None:
-        connected = self.client.is_connected
+        connected = self.client.is_connected and (self.client.root is not None)
         if connected:
             self.lbl_status.setText(
                 f"● Connected: {self.client.system_name} (FW {self.client.firmware_version} • {self.client.serial_number})"
             )
-            self.lbl_status.setStyleSheet(f"color: {ACCENT_GREEN}; font-weight: 600; font-size: 11px;")
+            self.lbl_status.setStyleSheet(
+                f"color: {ACCENT_GREEN}; font-weight: 600; font-size: 11px; border: none; background: transparent;"
+            )
+            self.btn_recheck.setVisible(False)
+            self._set_controls_enabled(True)
         else:
             self.lbl_status.setText("● Offline (Device not detected)")
-            self.lbl_status.setStyleSheet(f"color: {ACCENT_RED}; font-weight: 600; font-size: 11px;")
+            self.lbl_status.setStyleSheet(
+                f"color: {ACCENT_RED}; font-weight: 600; font-size: 11px; border: none; background: transparent;"
+            )
+            self.btn_recheck.setVisible(True)
+            self._set_controls_enabled(False)
             return
 
         with self.client.lock:

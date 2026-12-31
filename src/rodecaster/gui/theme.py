@@ -201,21 +201,19 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
 
 QScrollBar:horizontal {{
     background: {BG_DARKEST};
-    height: 12px;
-    margin: 2px 0;
-    border-radius: 6px;
+    height: 10px;
+    margin: 0;
+    border-radius: 5px;
 }}
 
 QScrollBar::handle:horizontal {{
     background: {BG_SURFACE};
-    min-width: 36px;
+    min-width: 24px;
     border-radius: 5px;
-    border: 1px solid {BORDER_SUBTLE};
 }}
 
 QScrollBar::handle:horizontal:hover {{
     background: {BG_HOVER};
-    border-color: {ACCENT_CYAN};
 }}
 
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{

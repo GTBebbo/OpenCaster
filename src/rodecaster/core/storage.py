@@ -295,6 +295,7 @@ class TransferMountManager:
         Mount eMMC storage, convert/copy audio file to pads/<slot_num>/<target_filename>,
         unmount cleanly, and return (dev_path, safe_stem).
         """
+        was_in_emmc = (self.client.transfer_mode == 2)
         mp = self.enter_emmc_and_mount()
         safe_stem = "".join(c if (c.isalnum() or c in "-_") else "_" for c in local_audio.stem).strip("_") or f"pad_{pad_idx + 1}"
         target_filename = f"{safe_stem}.wav"
@@ -311,7 +312,10 @@ class TransferMountManager:
 
         dst_wav = slot_dir / target_filename
         prepare_wav_48k(local_audio, dst_wav)
-        self.unmount_and_exit()
+        subprocess.run(["sync"], check=False)
+
+        if not was_in_emmc:
+            self.unmount_and_exit()
 
         dev_path = f"/Application/emmc-data/pads/{slot_num}/{target_filename}"
         return dev_path, safe_stem

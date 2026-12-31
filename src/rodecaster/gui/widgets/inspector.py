@@ -268,6 +268,7 @@ class ContextualInspector(QWidget):
         self.txt_pad_name = QLineEdit()
         self.txt_pad_name.setFixedHeight(28)
         self.txt_pad_name.textChanged.connect(self._on_pad_name_changed)
+        self.txt_pad_name.editingFinished.connect(self._on_pad_name_editing_finished)
         row_name.addWidget(self.txt_pad_name, 1)
         lay.addLayout(row_name)
 
@@ -549,11 +550,14 @@ class ContextualInspector(QWidget):
         return None
 
     def _on_pad_name_changed(self, text: str) -> None:
-        path = self._get_current_pad_path()
-        if path:
-            self.client.set_property(path, "padName", text, type_tag=VarType.STRING)
-        elif self.current_pad_idx is not None and text.strip():
-            self.client.add_pad_node(self.current_pad_idx, text)
+        if self.current_pad_idx is not None and text.strip():
+            self.client.rename_pad(self.current_pad_idx, text)
+
+    def _on_pad_name_editing_finished(self) -> None:
+        if self.current_pad_idx is not None:
+            text = self.txt_pad_name.text().strip()
+            if text:
+                self.client.rename_pad(self.current_pad_idx, text)
 
     def _on_pad_type_changed(self, index: int) -> None:
         ptype = self.cmb_pad_type.currentData()
