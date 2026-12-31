@@ -1,0 +1,5 @@
+# RØDECaster Duo, Pro II, and Pro vendor HID control interface rules (VID: 0x19F7)
+# Supports PID 0x0030 (Pro/Pro II), 0x005C/0x005D (Pro II), 0x0079/0x0050/0x0093/0x0095 (Duo)
+# Allows user-space access to /dev/hidraw* nodes without root/sudo
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="19f7", MODE="0666", TAG+="uaccess"
