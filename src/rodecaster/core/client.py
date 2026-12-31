@@ -63,22 +63,29 @@ class RodecasterClient:
     def board_type(self) -> int:
         return self.profile.board_type
 
-    def connect(self, timeout: float = 6.0) -> None:
+    def connect(self, timeout: float = 5.0) -> bool:
         """Connect to console and block until initial SyncTree fullSync arrives."""
-        self.transport.open(
-            on_sync_message=self._handle_sync_payload,
-            on_system_reply=self._handle_system_reply,
-            on_disconnect=self._handle_disconnect,
-        )
+        self.close()
 
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            with self.lock:
-                if self.root is not None:
-                    return
-            time.sleep(0.02)
+        try:
+            self.transport.open(
+                on_sync_message=self._handle_sync_payload,
+                on_system_reply=self._handle_system_reply,
+                on_disconnect=self._handle_disconnect,
+            )
 
-        raise TimeoutError("Timed out waiting for initial ValueTree synchronization from RØDECaster.")
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                with self.lock:
+                    if self.root is not None:
+                        return True
+                time.sleep(0.05)
+
+            self.close()
+            raise TimeoutError("Timed out waiting for initial ValueTree synchronization from RØDECaster.")
+        except Exception:
+            self.close()
+            raise
 
     def close(self) -> None:
         """Disconnect and release USB handles."""

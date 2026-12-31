@@ -469,8 +469,10 @@ class MainWindow(QMainWindow):
 
     def _build_channel_strips(self) -> None:
         """Create channel strip widgets matching the active fader channels."""
-        for s in self.strips:
-            s.deleteLater()
+        while self.strips_layout.count() > 0:
+            item = self.strips_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
         self.strips.clear()
 
         with self.client.lock:
@@ -525,8 +527,10 @@ class MainWindow(QMainWindow):
 
     def _build_pots(self) -> None:
         """Create headphone and monitor pots (2 for Duo, 4 for Pro II) in the top bar."""
-        for p in self.pots:
-            p.deleteLater()
+        while self.pots_layout.count() > 0:
+            item = self.pots_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
         self.pots.clear()
 
         pot_count = self.client.profile.headphone_pots
@@ -629,8 +633,11 @@ class MainWindow(QMainWindow):
 
     def _on_recheck_device_clicked(self) -> None:
         """Attempt to detect and reconnect to the RØDECaster."""
+        if getattr(self, "_recheck_in_progress", False):
+            return
+        self._recheck_in_progress = True
         self.btn_recheck.setEnabled(False)
-        self.btn_recheck.setText("Checking...")
+        self.btn_recheck.setText("Checking (5s)...")
         self.lbl_status.setText("● Searching for RØDECaster...")
         self.lbl_status.setStyleSheet(
             f"color: {ACCENT_CYAN}; font-weight: 600; font-size: 11px; border: none; background: transparent;"
@@ -639,14 +646,15 @@ class MainWindow(QMainWindow):
         def _worker() -> None:
             ok = False
             try:
-                ok = self.client.connect(timeout=2.0)
+                ok = bool(self.client.connect(timeout=5.0))
             except Exception:
                 ok = False
 
             def _on_done() -> None:
+                self._recheck_in_progress = False
                 self.btn_recheck.setEnabled(True)
                 self.btn_recheck.setText("Re-check Device")
-                if ok and self.client.is_connected:
+                if ok and self.client.is_connected and (self.client.root is not None):
                     self.lbl_status.setText(
                         f"● Connected: {self.client.system_name} (FW {self.client.firmware_version})"
                     )
@@ -668,13 +676,14 @@ class MainWindow(QMainWindow):
 
             QTimer.singleShot(0, _on_done)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        threading.Thread(target=_worker, daemon=True, name="rc-recheck").start()
 
     # --- Live Refresh Loop ---
 
     def _on_tick(self) -> None:
         connected = self.client.is_connected and (self.client.root is not None)
         if connected:
+            self._recheck_in_progress = False
             self.lbl_status.setText(
                 f"● Connected: {self.client.system_name} (FW {self.client.firmware_version} • {self.client.serial_number})"
             )
@@ -683,12 +692,20 @@ class MainWindow(QMainWindow):
             )
             self.btn_recheck.setVisible(False)
             self._set_controls_enabled(True)
+            # Self-healing: if connected but strips or pots are not yet built, build them immediately
+            if len(self.strips) == 0:
+                self._build_channel_strips()
+            if len(self.pots) == 0:
+                self._build_pots()
         else:
-            self.lbl_status.setText("● Offline (Device not detected)")
-            self.lbl_status.setStyleSheet(
-                f"color: {ACCENT_RED}; font-weight: 600; font-size: 11px; border: none; background: transparent;"
-            )
-            self.btn_recheck.setVisible(True)
+            if not getattr(self, "_recheck_in_progress", False):
+                self.lbl_status.setText("● Offline (Device not detected)")
+                self.lbl_status.setStyleSheet(
+                    f"color: {ACCENT_RED}; font-weight: 600; font-size: 11px; border: none; background: transparent;"
+                )
+                self.btn_recheck.setText("Re-check Device")
+                self.btn_recheck.setEnabled(True)
+                self.btn_recheck.setVisible(True)
             self._set_controls_enabled(False)
             return
 

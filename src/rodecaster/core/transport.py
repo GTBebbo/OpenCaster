@@ -83,8 +83,8 @@ class HidTransport:
     ) -> None:
         """Connect to device and start the background packet reassembly thread."""
         with self._lock:
-            if self._running:
-                return
+            if self._running or self._dev:
+                self.close()
 
             if self.device_info is None:
                 self.device_info = discover_rodecaster()
@@ -96,6 +96,7 @@ class HidTransport:
             try:
                 self._dev = hid.Device(path=self.device_info["path"])
             except Exception as exc:
+                self.device_info = None
                 raise HidTransportError(f"Failed to open HID device: {exc}") from exc
 
             self._running = True
@@ -109,7 +110,7 @@ class HidTransport:
         """Cleanly terminate background thread and close HID handle."""
         self._running = False
         if self._read_thread and self._read_thread.is_alive():
-            self._read_thread.join(timeout=1.0)
+            self._read_thread.join(timeout=0.5)
         self._read_thread = None
 
         with self._lock:
@@ -119,6 +120,7 @@ class HidTransport:
                 except Exception:
                     pass
                 self._dev = None
+            self.device_info = None
 
     def send_system_command(self, ascii_cmd: str) -> None:
         """
