@@ -44,6 +44,7 @@ class RodecasterClient:
         self._hardware_event_listeners: list[Callable[[str, dict[str, Any]], None]] = []
 
         self.last_system_reply: Optional[bytes] = None
+        self._pressed_pad_buttons: set[int] = set()
 
     @property
     def is_connected(self) -> bool:
@@ -89,6 +90,23 @@ class RodecasterClient:
 
     def close(self) -> None:
         """Disconnect and release USB handles."""
+        # Safety: Release any held pad buttons before severing transport
+        with self.lock:
+            if self._pressed_pad_buttons and self.root and self.transport.is_connected:
+                phys_path = PathResolver.resolve_path(self.root, "PHYSICALINTERFACE") or [0]
+                phys = self.root.resolve_path(phys_path)
+                if phys:
+                    pad_btn_indices = [i for i, c in enumerate(phys.children) if c.type_name == "PADBUTTON"]
+                    for slot_idx in list(self._pressed_pad_buttons):
+                        if 0 <= slot_idx < len(pad_btn_indices):
+                            btn_path = phys_path + [pad_btn_indices[slot_idx]]
+                            try:
+                                self.set_property(btn_path, "padButtonPressed", False, type_tag=VarType.BOOL_FALSE)
+                            except Exception:
+                                pass
+                    self._pressed_pad_buttons.clear()
+                    time.sleep(0.05)
+
         self.transport.close()
         with self.lock:
             self.root = None
@@ -236,10 +254,11 @@ class RodecasterClient:
 
     # --- High-Level SMART Pad Controls ---
 
-    def trigger_pad_button(self, slot_idx: int) -> bool:
+    def trigger_pad_button(self, slot_idx: int, sync: bool = False) -> bool:
         """
         Trigger hardware SMART pad playback by pulsing padButtonPressed = True -> False (60ms)
         on the corresponding PADBUTTON child under PHYSICALINTERFACE.
+        If sync=True, blocks until key-up has been dispatched and processed.
         """
         with self.lock:
             if self.root is None:
@@ -253,23 +272,32 @@ class RodecasterClient:
             if slot_idx < 0 or slot_idx >= len(pad_btn_indices):
                 return False
             btn_path = phys_path + [pad_btn_indices[slot_idx]]
+            self._pressed_pad_buttons.add(slot_idx)
 
         self.set_property(btn_path, "padButtonPressed", True, type_tag=VarType.BOOL_TRUE)
 
-        def _release() -> None:
+        def _do_release() -> None:
             time.sleep(0.06)
             try:
                 self.set_property(btn_path, "padButtonPressed", False, type_tag=VarType.BOOL_FALSE)
             except Exception:
                 pass
+            finally:
+                with self.lock:
+                    self._pressed_pad_buttons.discard(slot_idx)
+            time.sleep(0.05)
 
-        threading.Thread(target=_release, daemon=True, name="pad-btn-pulse").start()
+        if sync:
+            _do_release()
+        else:
+            threading.Thread(target=_do_release, daemon=True, name="pad-btn-pulse").start()
         return True
 
-    def trigger_pad(self, pad_idx: int) -> bool:
+    def trigger_pad(self, pad_idx: int, sync: bool = False) -> bool:
         """
         Trigger SMART pad playback for a specific pad index across any bank.
         Synchronizes the console's active bank and triggers accurate playback.
+        If sync=True, blocks until the pad release has been sent and acknowledged.
         """
         with self.lock:
             if self.root is None:
@@ -304,7 +332,7 @@ class RodecasterClient:
             self.set_property(pad_node_path, "padTransportReqSignal", req_sig, type_tag=VarType.STRING)
 
         # 3. Pulse physical PADBUTTON for hardware engine & FX state
-        return self.trigger_pad_button(target_slot)
+        return self.trigger_pad_button(target_slot, sync=sync)
 
     def ensure_pad_effect_node(self, pad_idx: int) -> Optional[int]:
         """

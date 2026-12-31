@@ -126,10 +126,18 @@ def cmd_trigger(args: argparse.Namespace) -> int:
     client = RodecasterClient()
     try:
         client.connect(timeout=3.0)
-        ok = client.trigger_pad_button(slot)
+        # Determine target bank: user specified or console's active bank
+        if getattr(args, "bank", None) is not None and args.bank > 0:
+            target_bank = args.bank - 1
+        else:
+            gui_path = PathResolver.resolve_path(client.root, "GUI") or [7]
+            gui_node = client.root.resolve_path(gui_path) if client.root else None
+            target_bank = int(gui_node.props.get("selectedBank", 0)) if gui_node else 0
+
+        pad_idx = target_bank * client.profile.pads_per_bank + slot
+        ok = client.trigger_pad(pad_idx, sync=True)
         if ok:
-            print(f"Triggered SMART Pad slot #{slot + 1} successfully.")
-            time.sleep(0.1)
+            print(f"Triggered SMART Pad #{slot + 1} (Bank {target_bank + 1}) successfully.")
             return 0
         else:
             print(f"Error: Invalid pad slot #{slot + 1}.", file=sys.stderr)
@@ -260,6 +268,7 @@ def main() -> int:
     # Trigger
     p_trig = subparsers.add_parser("trigger", help="Trigger SMART pad playback")
     p_trig.add_argument("slot", type=int, help="SMART pad number (1..6 on Duo, 1..8 on Pro II)")
+    p_trig.add_argument("-b", "--bank", type=int, default=None, help="Target bank number (1..8, default: current active bank)")
     p_trig.set_defaults(func=cmd_trigger)
 
     # Mode

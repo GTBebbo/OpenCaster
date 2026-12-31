@@ -13,10 +13,14 @@ from rodecaster.core.binary import VarType
 class DummyTransport:
     def __init__(self) -> None:
         self.sent_payloads: list[bytes] = []
+        self.is_connected = False
 
     def send_sync_payload(self, data: bytes) -> bool:
         self.sent_payloads.append(data)
         return True
+
+    def close(self) -> None:
+        self.is_connected = False
 
 
 class TestSmartPads(unittest.TestCase):
@@ -84,6 +88,31 @@ class TestSmartPads(unittest.TestCase):
         deleted = self.client.remove_pad_node(3)
         self.assertTrue(deleted)
         self.assertIsNone(self.client.get_pad_path(3))
+
+    def test_trigger_pad_button_sync_releases_state(self) -> None:
+        # Create PHYSICALINTERFACE with PADBUTTON
+        pad_button = ValueTree(type_name="PADBUTTON", props={"padButtonPressed": False})
+        phys = ValueTree(type_name="PHYSICALINTERFACE", children=[pad_button])
+        self.client.root.children.append(phys)
+
+        # Trigger synchronously
+        ok = self.client.trigger_pad_button(0, sync=True)
+        self.assertTrue(ok)
+        self.assertEqual(len(self.client._pressed_pad_buttons), 0)
+        self.assertFalse(pad_button.props["padButtonPressed"])
+
+    def test_close_releases_any_held_pad_buttons(self) -> None:
+        pad_button = ValueTree(type_name="PADBUTTON", props={"padButtonPressed": True})
+        phys = ValueTree(type_name="PHYSICALINTERFACE", children=[pad_button])
+        self.client.root.children.append(phys)
+
+        # Simulate stuck button
+        self.client._pressed_pad_buttons.add(0)
+        self.client.transport.is_connected = True
+
+        self.client.close()
+        self.assertEqual(len(self.client._pressed_pad_buttons), 0)
+        self.assertFalse(pad_button.props["padButtonPressed"])
 
 
 if __name__ == "__main__":
