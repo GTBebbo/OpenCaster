@@ -15,11 +15,13 @@ MIT License - PySide6 LGPLv3 core only.
 
 from __future__ import annotations
 
+import time
 import threading
+from math import ceil
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer, qDebug
 from PySide6.QtGui import QAction, QColor, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -645,36 +647,19 @@ class MainWindow(QMainWindow):
 
         def _worker() -> None:
             ok = False
-            try:
-                ok = bool(self.client.connect(timeout=5.0))
-            except Exception:
-                ok = False
+            deadline = time.monotonic() + 5
+            qDebug("Trying Connection")
+            while not ok and time.monotonic() < deadline:
+                try:
+                    ok = bool(self.client.connect(timeout=5.0))
+                except Exception:
+                    ok = False
+                    self.btn_recheck.setText(f"Checking ({max(0, ceil(deadline - time.monotonic()))}s)...")
+                    time.sleep(0.5)
 
-            def _on_done() -> None:
-                self._recheck_in_progress = False
-                self.btn_recheck.setEnabled(True)
-                self.btn_recheck.setText("Re-check Device")
-                if ok and self.client.is_connected and (self.client.root is not None):
-                    self.lbl_status.setText(
-                        f"● Connected: {self.client.system_name} (FW {self.client.firmware_version})"
-                    )
-                    self.lbl_status.setStyleSheet(
-                        f"color: {ACCENT_GREEN}; font-weight: 600; font-size: 11px; border: none; background: transparent;"
-                    )
-                    self.btn_recheck.setVisible(False)
-                    self._set_controls_enabled(True)
-                    self._build_channel_strips()
-                    self._build_pots()
-                    self._build_pad_grid()
-                else:
-                    self.lbl_status.setText("● Offline (Device not detected)")
-                    self.lbl_status.setStyleSheet(
-                        f"color: {ACCENT_RED}; font-weight: 600; font-size: 11px; border: none; background: transparent;"
-                    )
-                    self.btn_recheck.setVisible(True)
-                    self._set_controls_enabled(False)
+            qDebug("Connection result: " + ("ok" if ok else "failed"))
 
-            QTimer.singleShot(0, _on_done)
+            self._recheck_in_progress = False
 
         threading.Thread(target=_worker, daemon=True, name="rc-recheck").start()
 
