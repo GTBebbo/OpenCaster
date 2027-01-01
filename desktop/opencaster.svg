@@ -39,5 +39,5 @@
   <line x1="214" y1="168" x2="223" y2="155" stroke="#00E5FF" stroke-width="3" stroke-linecap="round"/>
 
   <!-- Bottom Brand Text -->
-  <text x="128" y="222" font-family="'Segoe UI', Roboto, Helvetica, sans-serif" font-weight="900" font-size="20" fill="#FFFFFF" text-anchor="middle" letter-spacing="3">ØpenCaster</text>
+  <text x="128" y="222" font-family="'Segoe UI', Roboto, Helvetica, sans-serif" font-weight="900" font-size="20" fill="#FFFFFF" text-anchor="middle" letter-spacing="3">ØPENCASTER</text>
 </svg>
