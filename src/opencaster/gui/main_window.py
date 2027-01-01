@@ -227,7 +227,7 @@ class MainWindow(QMainWindow):
         v_brand.setSpacing(2)
         v_brand.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
-        lbl_app = QLabel("RØDECASTER COMPANION")
+        lbl_app = QLabel("ØPENCASTER COMPANION")
         lbl_app.setStyleSheet(
             f"color: {ACCENT_CYAN}; font-weight: 900; font-size: 17px; letter-spacing: 1px; border: none; background: transparent;"
         )

@@ -11,7 +11,7 @@ Provides a unified desktop studio GUI replicating the physical console surface, 
 
 ## Screenshot
 
-![RØDECaster Linux Companion Desktop GUI](docs/screenshots/gui_overview_2.png)
+![RØDECaster Linux Companion Desktop GUI](docs/screenshots/gui_overview.png)
 
 ---
 
